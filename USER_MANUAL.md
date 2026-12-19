@@ -2,11 +2,11 @@
 
 ![C64U Studio by Station 88 Retro Splash Screen](screenshots/manual/01_splash_screen.png)
 
-> **Version 0.2.3** · Multi-Language Commodore 64 Ultimate IDE, Native C64 Sprite & Animation Studio, 6502 Debugger & Optimizer, Game Dev Suite, and Antigravity/Claude AI Hardware Integration.
+> **Version 0.3.4** · Multi-Language Commodore 64 Ultimate IDE, C64U Load Screen Studio, Native C64 Sprite & Animation Studio, 6502 Debugger & Optimizer, Game Dev Suite, and Antigravity/Claude AI Hardware Integration.
 
-Welcome to **C64U Studio** — an all-in-one desktop IDE for writing, debugging, optimizing, and deploying Commodore 64 software directly to physical **Commodore 64 Ultimate (C64U)** and **Ultimate 64** hardware over high-speed HTTP DMA and persistent FTP.
+Welcome to **C64U Studio** — a modern, cross-platform desktop IDE (**Windows**, **Linux**, and **macOS**) for writing, debugging, optimizing, and deploying Commodore 64 software directly to physical **Commodore 64 Ultimate (C64U)** and **Ultimate 64** hardware over high-speed HTTP DMA and persistent FTP.
 
-Whether you prefer a sleek **Modern desktop IDE** (default) or the nostalgic **Classic Retro C64 Mode** with authentic Commodore borders and pixel fonts, every tool in C64U Studio follows one clear workflow:
+Built on a unified **ModernTtk** interface with crisp vector icons, every tool in C64U Studio follows one clear workflow:
 
 ```text
 LOAD [F3]  ──▶  BUILD [F7]  ──▶  RUN ON C64U [F5]  (or Export .TAP / .D64 / .CRT / FTP)
@@ -17,19 +17,20 @@ LOAD [F3]  ──▶  BUILD [F7]  ──▶  RUN ON C64U [F5]  (or Export .TAP /
 ## Table of Contents
 
 1. [Getting Started & Launching](#1-getting-started--launching)
-2. [Interface Tour: Modern Mode vs. Classic Retro Mode](#2-interface-tour-modern-mode-vs-classic-retro-mode)
-3. [Studio Settings & C64U Hardware Connection](#3-studio-settings--c64u-hardware-connection)
+2. [Interface Tour & Progress Bar](#2-interface-tour--progress-bar)
+3. [Studio Settings, Target Hardware & C64U Connection](#3-studio-settings-target-hardware--c64u-connection)
 4. [Multi-Language Code Editor](#4-multi-language-code-editor)
 5. [Building, Packaging & Media Export](#5-building-packaging--media-export)
 6. [C64U Hardware Console, DMA, FTP & Monitor Sync](#6-c64u-hardware-console-dma-ftp--monitor-sync)
 7. [6502 Step Debugger, Assembly Optimizer & Profilers](#7-6502-step-debugger-assembly-optimizer--profilers)
 8. [Game Development Suite & Made For U(ltimate)](#8-game-development-suite--made-for-ultimate)
 9. [C64 Sprite & Animation Studio](#9-c64-sprite--animation-studio)
-10. [Reverse Decompiler (D64 / TAP / PRG / SID)](#10-reverse-decompiler-d64--tap--prg--sid)
-11. [AI Pair Programming (Antigravity `agy` & Claude Code)](#11-ai-pair-programming-antigravity-agy--claude-code)
-12. [GitHub Sync, Toolchain Updates & MCP Server](#12-github-sync-toolchain-updates--mcp-server)
-13. [Complete Keyboard Shortcuts Reference](#13-complete-keyboard-shortcuts-reference)
-14. [Troubleshooting & Build Error Feedback](#14-troubleshooting--build-error-feedback)
+10. [C64U Load Screen Studio (Koala / Hi-Res / Mixed Split)](#10-c64u-load-screen-studio-koala--hi-res--mixed-split)
+11. [Reverse Decompiler (D64 / TAP / PRG / SID)](#11-reverse-decompiler-d64--tap--prg--sid)
+12. [AI Pair Programming (Antigravity `agy` & Claude Code)](#12-ai-pair-programming-antigravity-agy--claude-code)
+13. [GitHub Sync, Toolchain Updates & MCP Server](#13-github-sync-toolchain-updates--mcp-server)
+14. [Complete Keyboard Shortcuts Reference](#14-complete-keyboard-shortcuts-reference)
+15. [Troubleshooting & Build Error Feedback](#15-troubleshooting--build-error-feedback)
 
 ---
 
@@ -84,69 +85,59 @@ c64u-studio game_dev/Heliscape/heliscape.asm
 c64u-studio --host 192.168.1.64 --port 80 --password mypass --ai-provider agy
 ```
 
-> **Tip:** Even in Modern Mode, the startup **Station 88 Retro Splash Screen** always displays in classic Commodore 64 retro style before opening your chosen workspace.
+> **Startup Splash:** On launch, C64U Studio displays an animated 8× high-resolution icon splash that holds briefly, glides smoothly into the top-left header corner, and finishes with a sweeping metallic edge-shine animation.
 
 ---
 
-## 2. Interface Tour: Modern Mode vs. Classic Retro Mode
+## 2. Interface Tour & Progress Bar
 
-C64U Studio ships with **two complete user interfaces** that share the same editors, open file tabs, AI console, and hardware session. You can switch seamlessly between them at any time without losing unsaved code.
+![C64U Studio v0.3.4 Modern IDE](screenshots/manual/02_modern_ide_asm_editor.png)
 
-### Modern Mode (Default)
-
-![C64U Studio Modern Mode IDE](screenshots/manual/02_modern_ide_asm_editor.png)
-
-Built with **ModernTtk**, Modern Mode provides a clean desktop IDE layout designed for maximum editor space:
+Built with **ModernTtk** (vendored directly inside the app so zero extra GUI packages are needed), C64U Studio provides a clean, distraction-free desktop IDE layout:
 
 1. **Top Application Header & Floating Menus:**
    - **File**, **Build**, **C64U**, **Games**, and **Help** open crisp floating dropdown menus with icons and keyboard shortcuts.
    - **Commands (`Ctrl+Shift+P`)** launches the Spotlight Command Palette.
+   - **Target Hardware Pill (`TARGET: C64U` / `TARGET: STOCK C64`):** Click anytime to toggle between **C64 Ultimate** (default — REU DMA, Turbo, Dual-SID, `.cfg` profiles) and **Stock C64** (strict 64 KB / 1 MHz / no REU compatibility).
    - **Live Status Pills** show C64U connection health (`C64U: ONLINE/CHECK`) and AI provider status (`AGY READY`), alongside the **Settings (`Ctrl+,`)** button.
 2. **Collapsible Left Workspace Rail:**
    - **CODE:** `Editor`, `Build Log`, `AST View`
    - **HARDWARE & AI:** `C64U Console`, `AGY AI`, `Symbols`
-   - **TOOLS:** `Sprite Studio`, `Commands`, `Settings`
+   - **TOOLS:** `Sprite Studio`, `Load Screen`, `Commands`, `Settings`
    - Click `<` next to **Workspace** to collapse the sidebar into a slim icon rail for extra horizontal space.
 3. **Consolidated Action Ribbon:**
    - Language switcher pill (`ASM`, `C`, `PY`, `BAS`, `SID`), quick `New` / `Open` / `Save` / `GitHub` actions, build target indicator (`OUT: .PRG`), `Build [F7]`, and `Send C64U [F5]`.
 4. **Multi-Tab Code Editor & 6502 Label Outline:**
    - Open multiple files simultaneously in pill tabs, switch `Labels` on/off to show the clickable subroutine/address outline on the right, and jump directly to `Step Debug`, `Branches`, or `Optimize`.
-5. **Bottom AI Prompt Bar & Status Bar:**
+5. **Live Animated Progress Bar & Completion Popups:**
+   - Whenever a lengthy operation runs — compiling (`build.py`, KickAssembler, Oscar64/CC65, SID), headless Game Check, C64U DMA upload/validation, or AI generation — a full-width **ModernTtk Progress Bar** slides in above the status bar with live phase labels, determinate percentage, and elapsed time, then displays a clear completion popup (`OK`) when finished.
+6. **Bottom AI Prompt Bar & Status Bar:**
    - Type any coding, debugging, or optimization prompt directly from the bottom bar (`Shift+F12` / `Alt+A`) without leaving your code.
 
 ### Spotlight Command Palette (`Ctrl+Shift+P`)
 
 ![Spotlight Command Palette](screenshots/manual/05_command_palette.png)
 
-Press **`Ctrl+Shift+P`** (or click **Commands** in the top bar or sidebar) to search and execute any menu command, build target, tool window, theme toggle, or UI mode switch from the keyboard.
-
-### Classic Retro C64 Mode
-
-![C64U Studio Classic Retro C64 Mode](screenshots/manual/03_retro_c64_mode.png)
-
-Prefer the pure 1982 Commodore 64 aesthetic? Switch **Interface Mode** to **Retro** in **Settings (`Ctrl+,`)** or via the Command Palette (`Switch to Retro C64 Mode`):
-- Classic C64 VIC-II border frame and **Pet Me 64** bitmap pixel font.
-- Keyboard-navigable 5-column menu deck (`F10` or `Alt+F / B / C / G / H` with arrow keys).
-- Every modal popup (Settings, Open File, Build Target, AI Generator, Help, etc.) automatically matches whichever style — **Modern** or **Retro** — is currently active.
+Press **`Ctrl+Shift+P`** (or click **Commands** in the top bar or sidebar) to search and execute any menu command, build target, tool window, hardware target switch, or theme toggle from the keyboard.
 
 ---
 
-## 3. Studio Settings & C64U Hardware Connection
+## 3. Studio Settings, Target Hardware & C64U Connection
 
 Open **Settings** via **`Ctrl+,`**, **`Help → Settings`**, or the **Settings** button in the header/sidebar.
 
 ![Studio Settings Dialog](screenshots/manual/04_settings_modal.png)
 
-### 1. C64 Ultimate Hardware Connection
+### 1. Target Hardware & C64U Connection
+- **Target Machine (`C64 Ultimate` [Default] vs `Stock C64`):** Choose whether you are developing for a **Commodore 64 Ultimate / U64** (REU DMA, Turbo, Dual-SID, per-title `.cfg`) or a **Stock C64** (strict 64 KB / 1 MHz / no REU — automatically enforces `--check-1mhz` during game builds and guides AI prompts accordingly).
 - **IP Address / Host:** Enter your C64U's IP address (e.g., `192.168.1.64` or `172.16.2.64`) or mDNS hostname (`c64u.local`). Any accidental `http://` prefix or trailing `/` is cleaned automatically.
 - **Port:** HTTP REST API port (default `80`).
 - **Network Password:** Optional C64U network password (sent via the `X-Password` header). Click the eye icon to reveal/hide.
 - **Test Connection:** Probes your C64U live before saving, reporting the detected hardware product and firmware version — and warning automatically if firmware is below **1.2.1**.
 - Clicking **Apply & Save** updates the live hardware client immediately, refreshes C64U connection status, and persists your configuration to `studio_settings.json`.
 
-### 2. Appearance & UI Mode
-- **Interface Mode:** Toggle between **Modern** (default ModernTtk workspace) and **Retro** (Classic C64 mode) while preserving all open editor tabs.
-- **Modern Theme Palette:** Choose from built-in ModernTtk palettes (`fluent_dark`, `fluent_light`, and additional themes).
+### 2. Appearance & Theme
+- **Theme Palette:** Choose from built-in ModernTtk palettes (`fluent_dark`, `fluent_light`, and additional themes).
 - **Dark Mode:** Quick toggle between dark and light palettes.
 - **Smooth Animations:** Toggle ModernTtk micro-animations on or off.
 
@@ -269,6 +260,7 @@ C64U Studio includes professional 6502 analysis and cycle-level profiling tools 
   - **Branch Page-Crossing Penalties** (`+1 cycle` warnings) and **Load-Then-Transfer** simplifications
 - Filter by **All**, **Speed**, **Size**, **Warnings**, or **Auto-Fix**.
 - Click any hint to inspect the **Before / Current Code** vs. **Suggested Optimization**, **Jump to Line**, **Apply Safe Fix**, or **Apply All Safe Fixes** in one click.
+- **Fixed-Address / Disassembly Safety Guard:** When optimizing a decompiled PRG or a file containing hardcoded immediate IRQ/NMI vectors (`$FFFA–$FFFF`, `$0314–$0319`), the Optimizer automatically disables byte-shrinking auto-fixes and displays a `FIXED_ADDRESS_LAYOUT` warning so downstream addresses can never drift and cause `BRK` crashes.
 
 ### Visual Branch & Jump Viewer (`Ctrl+Shift+B`) & Scanline Cycle Budget Profiler
 - **Branch Viewer (`Ctrl+Shift+B`):** Visualizes conditional branches and jump distances across your `.asm` file, flagging out-of-range (`±127 byte`) relative branch hazards before assembling.
@@ -342,9 +334,43 @@ Edit sprites directly inside **any `.asm` source or decompiled C64 game** withou
 5. C64U Studio surgically patches the exact sprite bytes back into your `.asm` file in-place (preserving exact byte offsets and labels so `F7` compiles cleanly with zero address drift).
 6. Use **`Send to Editor`**, **`c64sim`** (instant simulator preview), or **`Run on C64U`** to test your edited sprites on real silicon right away.
 
+### Auto-Detecting & Loading Your Game's Koala Screen
+When a game project is loaded in C64U Studio, Sprite Studio automatically detects its Koala / Hi-Res load screen (`.kla`, `.koa`, `.art`, `loading_scene.py`, or bitmap `.asm`) inside the **Game Koala Screen (Auto-Detect)** card on the **Game** tab (and the **Import** tab):
+- Click **`Load Koala (...)`** to decode the game's Koala screen straight into Sprite Studio's importer/canvas for slicing or sprite extraction.
+- Click **`Edit Full Screen`** to open the exact `.kla` file losslessly at full `160×200` / `320×200` resolution inside **Load Screen Studio**.
+
 ---
 
-## 10. Reverse Decompiler (D64 / TAP / PRG / SID)
+## 10. C64U Load Screen Studio (Koala / Hi-Res / Mixed Split)
+
+Launch **C64U Load Screen Studio** from the left Workspace sidebar (**Load Screen**), **`Games → Load Screen Studio`**, or simply open any `.kla` / `.koa` / `.art` file via `F3`. The window starts maximized with a dynamically scaling `16:10` canvas that fills your monitor.
+
+![C64U Load Screen Studio](screenshots/manual/13_load_screen_studio.png)
+
+### Artwork Sources & Game Screen Auto-Import
+- **AGY Retro Arcade Illustrator (`Generate with AGY Illustrator`):** Invokes Antigravity's `image-generator` (Nano Banana) subagent to paint custom 1980s arcade box art tailored to your chosen art style.
+- **Auto-Detect & Import Existing Game Screens:** Automatically detects and loads the open game's Koala screen on launch, or click **`Find Game Koala`** / **`Import .KLA / .ART...`** to losslessly import `.kla`, `.koa`, `.art`, `loading_scene.py`, or `.asm` bitmap viewers.
+- **Image / Paste / Built-In Backdrops:** Load any PNG/JPG/WebP, paste from clipboard (`Ctrl+V`), or cycle procedural 1980s backdrops (`Synthwave Horizon`, `Deep Space Starfield`).
+
+### 1980s Chrome Title, Text Lines & Optimal Clash-Free Conversion
+- **Chrome Title & Text Lines:** Renders a razor-sharp chamfered arcade bitmap display font (`_TITLE_FONT_8X10`) with gleaming 1980s chrome styles (`Classic 80s Chrome`, `Cyber Neon`, `Fire Gold`, `Commodore Rainbow`) and zero-clash **`BUILT WITH C64U-STUDIO`** credit line above **`PRESS ANY KEY`**.
+- **Three C64 Hardware Formats:**
+  - **Koala `160×200` (`.kla`):** 10,003-byte multicolor bitmap (`BG` + 3 colors per 4×8 cell).
+  - **Hi-Res `320×200` (`.art`):** 9,002-byte standard bitmap (2 colors per 8×8 cell).
+  - **Mixed Split (`320px + Koala`):** Runs top title and bottom credit/prompt rows in crisp `320×200` Hi-Res while the middle artwork runs in full-color `160×200` Koala using a real VIC-II `$D016` raster-split IRQ.
+- **Auto-Cleanup Clashes:** Solves the optimal per-cell CIELAB color subset, removes anti-aliased edge fringes, constrains dithering strictly inside cell limits, and provides a `?` Clash Help guide + **Clash Map** heatmap view.
+
+### Draggable Side-by-Side Split Slider & Full Pixel Editor
+
+![Side-by-Side Split Slider View](screenshots/manual/14_load_screen_split_view.png)
+
+- **View Modes:** Switch between **`C64 Preview`**, **`Side-by-Side`** (drag the `◀▶` divider handle left/right to compare source artwork vs. quantized C64 output), and **`Clash Map`**.
+- **Pixel-Aligned Zoom, Pan & Editing:** Zoom from `1×` to `8×` (mouse wheel or `+`/`-`), pan with Middle-Click or `Space+Drag`, hover to see the exact individual pixel/brush footprint and `(Px, Cell, Color)` readout, and edit directly with **`Pen (P)`**, **`Erase (E)`**, **`Line (L)`**, **`Rect (R)`**, **`Fill (F)`**, **`Pick (I / Right-Click)`**, 16-color C64 palette swatches, and 40-step **`Undo (Ctrl+Z)` / `Redo (Ctrl+Y)`** — with real-time hardware-legal repacking!
+- **One-Click Deployment & Export:** **`Run on C64U (DMA)`**, **`Export .KLA / .ART`**, **`Add to Project`** (generates `loading_scene.py` and registers it in `build.py`), **`Send ASM to Editor`**, and **`Save PNG`**.
+
+---
+
+## 11. Reverse Decompiler (D64 / TAP / PRG / SID)
 
 C64U Studio can reverse-decompile Commodore 64 binary media into clean, re-assemblable **KickAssembler v5.x** source code:
 
@@ -357,7 +383,7 @@ C64U Studio can reverse-decompile Commodore 64 binary media into clean, re-assem
 
 ---
 
-## 11. AI Pair Programming (Antigravity `agy` & Claude Code)
+## 12. AI Pair Programming (Antigravity `agy` & Claude Code)
 
 Open **AGY AI** from the left Workspace rail (or press **`Shift+F12` / `Alt+A`**) to collaborate directly with **Google Antigravity (`agy`)** or **Claude Code (`claude`)** inside the IDE.
 
@@ -375,10 +401,11 @@ Open **AGY AI** from the left Workspace rail (or press **`Shift+F12` / `Alt+A`**
 - **Toggles:** `EDITOR CTX` (send current editor code), `CONTINUE (-c)` (continue previous thread), `AUTO-APPLY` (write returned code directly into your editor), and `LIVE CLI SYNC` (mirror external terminal edits).
 - **Bottom Action Buttons:** `Apply Last Code to Editor` and `Apply & DMA Run [F5]` let you deploy AI-written code to real C64U hardware in a single click.
 - **Compile-Error Auto-Fix Modal:** Whenever an `F7` or `F5` build fails, C64U Studio offers a 1-click **Auto-Fix with AI** button that sends the exact compiler error and source context to your active AI provider.
+- **Strict IDE-Workspace Scope:** AI prompts and CLI executions are scoped strictly to the files and game folder currently open in C64U Studio, preventing the AI from wandering into unrelated directories on your computer.
 
 ---
 
-## 12. GitHub Sync, Toolchain Updates & MCP Server
+## 13. GitHub Sync, Toolchain Updates & MCP Server
 
 ### GitHub Upload & Sync Assistant (`Ctrl+Shift+G`)
 Open **`File → GitHub Upload [Ctrl+Shift+G]`** (or click **GitHub** on the toolbar) to inspect git status, stage game files, write commit messages, and push your C64 projects straight to GitHub without leaving the IDE.
@@ -401,7 +428,7 @@ When linked via `Ctrl+K`, AI agents can drive your physical C64U directly using 
 
 ---
 
-## 13. Complete Keyboard Shortcuts Reference
+## 14. Complete Keyboard Shortcuts Reference
 
 ### Core Workflow & File Management
 | Shortcut | Action |
@@ -461,7 +488,7 @@ When linked via `Ctrl+K`, AI agents can drive your physical C64U directly using 
 
 ---
 
-## 14. Troubleshooting & Build Error Feedback
+## 15. Troubleshooting & Build Error Feedback
 
 - **Automatic Build Error Log (`BUILD_ERRORS.md`):** Every time a compile, assembly, or build error occurs, C64U Studio automatically appends a structured entry (timestamp, file, language, error snippet, and context) to [`BUILD_ERRORS.md`](BUILD_ERRORS.md) in the workspace root so recurring issues can be reviewed and fed back into improving your code and C64U Studio itself.
 - **C64U Unreachable:** Open **Settings (`Ctrl+,`)**, verify your C64U's IP address and network password (if enabled in the Ultimate menu under *Network Services*), and click **Test Connection**. Ensure your PC and C64U are on the same LAN/subnet.

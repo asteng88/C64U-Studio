@@ -51,21 +51,27 @@ python3 install_c64u_studio.py --skip-prereqs --skip-toolchains
 
 ---
 
-## 2. Using the Compiled Standalone Installer Binary
+## 2. Using the Compiled Standalone GUI Installer Binary
 
-On machines where Python is not installed at all, download the single-file native installer from [GitHub Releases](https://github.com/asteng88/c64u-studio/releases):
+On machines where Python is not installed at all, download the native GUI installer/uninstaller from [GitHub Releases](https://github.com/asteng88/C64U-Studio/releases):
 
-| Platform | Standalone Installer Binary | Default Install Folder |
-| :--- | :--- | :--- |
-| **Windows (x64)** | `C64U-Studio-Installer.exe` | `%LOCALAPPDATA%\C64U-Studio` |
-| **Linux (x64 / Fedora 45)** | `C64U-Studio-Installer` | `~/C64U-Studio` |
-| **macOS (Apple Silicon / Intel)** | `C64U-Studio-Installer` | `~/C64U-Studio` |
+![C64U Studio Cross-Platform Installer GUI](screenshots/manual/15_installer_gui.png)
 
-On Linux/macOS, mark it executable and run it:
+| Platform | Prebuilt Standalone Bundle | Standalone GUI Installer / Uninstaller | Default Install Folder |
+| :--- | :--- | :--- | :--- |
+| **Windows (x64)** | `C64U-Studio-v0.3.4-windows-x64.zip` | `C64U-Studio-Installer-v0.3.4-windows-x64.exe` | `%LOCALAPPDATA%\C64U-Studio` |
+| **Linux (x64)** | `C64U-Studio-v0.3.4-linux-x64.tar.gz` | `C64U-Studio-Installer-v0.3.4-linux-x64` | `~/C64U-Studio` |
+| **macOS (arm64)** | `C64U-Studio-v0.3.4-macos-arm64.dmg` / `.zip` | `C64U-Studio-Installer-v0.3.4-macos-arm64.zip` | `~/C64U-Studio` (or `/Applications`) |
+
+The installer automatically detects existing installations and lets you choose to **Update / Overwrite** (asking before overwriting files) or **Uninstall** completely (cleaning up OS registration, desktop/menu shortcuts, and fonts), with an optional **Create shortcut on Desktop** checkbox enabled by default.
+
+On Linux, mark the installer executable and run it:
 ```bash
-chmod +x C64U-Studio-Installer
-./C64U-Studio-Installer
+chmod +x C64U-Studio-Installer-v0.3.4-linux-x64
+./C64U-Studio-Installer-v0.3.4-linux-x64
 ```
+
+On macOS, open `C64U-Studio-v0.3.4-macos-arm64.dmg` and drag `C64U-Studio.app` to **Applications** *(on first launch of an unsigned build, right-click → Open or run `xattr -cr /Applications/C64U-Studio.app`)*.
 
 ---
 
@@ -149,14 +155,22 @@ C64U Studio includes a direct **GitHub Releases Auto-Updater** modeled after Sig
 
 ## 6. Building & Publishing Multi-Platform Releases
 
-To compile standalone native bundles (IDE + Setup + Standalone Installer) on each OS:
+### Automated 3-OS GitHub Actions Matrix (Recommended)
+Pushing any `v*` tag (e.g. `git tag v0.3.4 && git push origin main --tags`) automatically triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which compiles **Windows x64**, **Linux x64**, and **macOS arm64** natively in parallel, runs smoke checks, generates `SHA256SUMS.txt`, and publishes all archives to the GitHub Release. You can also trigger a dry-run build anytime via **GitHub → Actions → Run workflow**.
+
+### Local Native Builds (`build_exe.py`)
+To compile and package standalone native bundles locally on each OS:
 
 ```bash
-# On Windows (produces dist/C64U-Studio/ + dist/C64U-Studio-Installer.exe)
-python build_exe.py
+# Windows (produces dist/C64U-Studio/ + dist/C64U-Studio-Installer.exe + dist/release/*.zip)
+python build_exe.py --package-release
 
-# On Linux / Fedora 45 (produces dist/linux/C64U-Studio/ + dist/linux/C64U-Studio-Installer)
-python3 build_exe.py
+# Linux / Fedora 45 (produces dist/linux/C64U-Studio/ + dist/release/*.tar.gz)
+python3 build_exe.py --package-release
+
+# macOS (produces self-contained dist/macos/C64U-Studio.app + dist/release/*.zip & *.dmg)
+python3 build_exe.py --package-release
+```
 
 # On macOS (produces dist/macos/C64U-Studio.app + dist/macos/C64U-Studio-Installer)
 python3 build_exe.py
