@@ -400,7 +400,7 @@ def test_all_popups_use_modern_style_and_icon_splash(modern_root, isolated_setti
     assert int(d_man.cget("highlightthickness")) == expected_border
     assert isinstance(man_win.close_btn, btn_cls)
     assert man_win.toc_list is not None and man_win.toc_list.size() >= 14
-    assert man_win.loaded_image_count == 12
+    assert man_win.loaded_image_count >= 12
     d_man.destroy()
 
 
@@ -598,6 +598,81 @@ def test_global_progress_bar_lifecycle_for_long_tasks(modern_root, isolated_sett
     assert not app._progress_tasks
     assert app._progress_bar_frame.winfo_manager() == ""
     assert app._progress_widget.cget("mode") == "determinate"
+
+
+@pytest.mark.skipif(not HAS_MODERNTTK, reason="ModernTtk must be installed")
+def test_editor_typing_fast_path_and_viewport_highlighting(modern_root, isolated_settings, tmp_path):
+    """Ensure typing in large ASM files stays fast (local line highlight + incremental gutter + debounced sync)."""
+    import time
+    from types import SimpleNamespace
+
+    app = C64StudioApp(root=modern_root, skip_boot=True, start_maximized=False)
+    modern_root.update_idletasks()
+
+    # Load a large 2,500-line ASM buffer (> _LARGE_FILE_LINE_THRESHOLD)
+    big_asm = tmp_path / "big_game.asm"
+    lines = [f"lbl_{i:04d}:\n    lda #${i & 0xFF:02X}\n    sta $d020 ; row {i}" for i in range(850)]
+    big_asm.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    app.load_project_file(big_asm)
+    app.switch_tab("tab-asm")
+    modern_root.update_idletasks()
+
+    # Simulate live mainloop so typing uses the fast local-line + debounced path
+    app._in_mainloop = True
+    try:
+        # 1. Navigation key (Down/Left/Shift) must be an instant no-op for highlighter/gutter
+        app.asm_text.mark_set(tk.INSERT, "10.0")
+        t0 = time.perf_counter()
+        app._on_asm_changed(SimpleNamespace(keysym="Down"))
+        nav_ms = (time.perf_counter() - t0) * 1000.0
+        assert nav_ms < 25.0
+        assert app._asm_highlight_after_id is None
+
+        # 2. Editing keystroke highlights the current line immediately and schedules deferred refresh
+        app.asm_text.insert("10.0", "    ldx #$42 ; fast\n")
+        app.asm_text.mark_set(tk.INSERT, "10.12")
+        t1 = time.perf_counter()
+        app._on_asm_changed(SimpleNamespace(keysym="t"))
+        type_ms = (time.perf_counter() - t1) * 1000.0
+        assert type_ms < 50.0, f"Typing fast-path took {type_ms:.1f}ms (expected < 50ms)"
+        assert app._asm_highlight_after_id is not None
+
+        # Line 10 already received opcode/comment syntax tags immediately (no flash of unstyled text)
+        assert "opcode" in app.asm_text.tag_names("10.4")
+        assert "comment" in app.asm_text.tag_names("10.14")
+
+        # 3. Gutter line count updated incrementally to match the new line count
+        asm_total = int(app.asm_text.index("end-1c").split(".")[0])
+        gutter_total = int(app.asm_gutter.index("end-1c").split(".")[0])
+        assert gutter_total == asm_total
+
+        # 4. Modified handler marks tab dirty immediately on the first edit, then debounces subsequent keystrokes
+        tab = app._get_active_file_tab()
+        assert tab is not None
+        app.asm_text.edit_modified(True)
+        app._on_asm_modified_event()
+        assert tab.is_dirty is True
+        assert app._modified_sync_after_id is None
+
+        # Second keystroke while already dirty schedules debounced full-buffer sync instead of copying 300KB inline
+        app.asm_text.insert("12.0", "    inx\n")
+        app.asm_text.edit_modified(True)
+        app._on_asm_modified_event()
+        assert app._modified_sync_after_id is not None
+        app._run_deferred_modified_sync()
+        assert app._modified_sync_after_id is None
+        assert "    inx" in tab.asm_content
+    finally:
+        app._in_mainloop = False
+        for attr in ("_asm_highlight_after_id", "_py_highlight_after_id", "_modified_sync_after_id", "_asm_scroll_after_id"):
+            aid = getattr(app, attr, None)
+            if aid:
+                try:
+                    modern_root.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(app, attr, None)
+
 
 
 

@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -229,6 +230,72 @@ def parse_github_release(
     )
 
 
+_SSL_CTX_CACHE: Optional[ssl.SSLContext] = None
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Return a verified TLS SSLContext backed by certifi, bundled cacert.pem, or OS CA roots."""
+    global _SSL_CTX_CACHE
+    if _SSL_CTX_CACHE is not None:
+        return _SSL_CTX_CACHE
+
+    env_ca = os.environ.get("SSL_CERT_FILE", "").strip()
+    if env_ca and Path(env_ca).is_file():
+        _SSL_CTX_CACHE = ssl.create_default_context(cafile=env_ca)
+        return _SSL_CTX_CACHE
+
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass)
+        candidates.extend([mp / "assets" / "cacert.pem", mp / "certifi" / "cacert.pem"])
+    try:
+        import certifi  # type: ignore
+
+        candidates.append(Path(certifi.where()))
+    except Exception:
+        pass
+    candidates.extend([
+        Path("/etc/ssl/cert.pem"),
+        Path("/private/etc/ssl/cert.pem"),
+        Path("/etc/ssl/certs/ca-certificates.crt"),
+        Path("/etc/pki/tls/certs/ca-bundle.crt"),
+    ])
+    for cand in candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 1024:
+                _SSL_CTX_CACHE = ssl.create_default_context(cafile=str(cand))
+                return _SSL_CTX_CACHE
+        except OSError:
+            continue
+
+    if sys.platform == "darwin" and shutil.which("security"):
+        try:
+            proc = subprocess.run(
+                ["security", "find-certificate", "-a", "-p", "/System/Library/Keychains/SystemRootCertificates.keychain"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and "BEGIN CERTIFICATE" in proc.stdout:
+                ctx = ssl.create_default_context()
+                ctx.load_verify_locations(cadata=proc.stdout)
+                _SSL_CTX_CACHE = ctx
+                return _SSL_CTX_CACHE
+        except Exception:
+            pass
+
+    _SSL_CTX_CACHE = ssl.create_default_context()
+    return _SSL_CTX_CACHE
+
+
+def _urlopen_verified(req: urllib.request.Request, *, timeout: float):
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context())
+    except TypeError:
+        return urllib.request.urlopen(req, timeout=timeout)
+
+
 def check_for_updates(
     current_version: str = APP_VERSION,
     *,
@@ -245,7 +312,7 @@ def check_for_updates(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_verified(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -309,7 +376,7 @@ def download_update_asset(
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_verified(req, timeout=timeout) as resp:
             cl_hdr = resp.headers.get("Content-Length")
             content_len = int(cl_hdr) if (cl_hdr and cl_hdr.isdigit()) else expected_size
             hasher = hashlib.sha256()

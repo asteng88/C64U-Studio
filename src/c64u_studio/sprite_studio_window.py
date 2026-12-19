@@ -33,6 +33,7 @@ from .compiler import CrossCompiler
 from .gamedev import tools_root
 from .load_screen import discover_game_load_screens, import_c64_load_screen
 from .modern_ui import (
+    FlatColorButton,
     HAS_MODERNTTK,
     ModalStyle,
     StudioBadge,
@@ -1588,7 +1589,7 @@ class SpriteStudioWindow:
             r, g, b = hex_to_rgb(swatch_hex)
             fg_col = "#000000" if (r * 0.299 + g * 0.587 + b * 0.114) > 135 else "#FFFFFF"
             is_sel = slot_val == self.active_slot
-            btn = tk.Button(
+            btn = FlatColorButton(
                 self.slots_container,
                 text=f"{'▶ ' if is_sel else '  '}{lbl}",
                 command=lambda sv=slot_val: self.select_slot(sv),
@@ -1634,7 +1635,7 @@ class SpriteStudioWindow:
             hx = str(entry["hex"])
             r, g, b = hex_to_rgb(hx)
             fg_col = "#000000" if (r * 0.299 + g * 0.587 + b * 0.114) > 135 else "#FFFFFF"
-            sw = tk.Button(
+            sw = FlatColorButton(
                 grid_f,
                 text=f"{cid:X}" if len(pal) <= 16 else "",
                 command=lambda color_id=cid: self.on_palette_swatch_click(color_id),
@@ -2012,7 +2013,7 @@ class SpriteStudioWindow:
             border_c = (
                 self.ms.palette.primary if self.ms.palette else "#38bdf8"
             )
-            btn = tk.Button(
+            btn = FlatColorButton(
                 self.filmstrip_inner,
                 image=photo,
                 text=f"#{idx + 1}",

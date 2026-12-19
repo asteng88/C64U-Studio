@@ -111,6 +111,19 @@ def _run(cmd: list[str]) -> None:
     subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
 
+def _find_certifi_ca_bundle() -> Path | None:
+    """Locate certifi's cacert.pem so frozen macOS/Linux/Windows binaries always ship valid TLS root CAs."""
+    try:
+        import certifi  # type: ignore
+
+        p = Path(certifi.where())
+        if p.is_file():
+            return p
+    except Exception:
+        pass
+    return None
+
+
 def build_studio(py_exe: str, dist_root: Path) -> None:
     WORK_ROOT.mkdir(parents=True, exist_ok=True)
     dist_root.mkdir(parents=True, exist_ok=True)
@@ -165,9 +178,14 @@ def build_studio(py_exe: str, dist_root: Path) -> None:
         "c64u_studio._vendor.modernttk",
         "--collect-submodules",
         "pyftpdlib",
+        "--collect-data",
+        "certifi",
         "--add-data",
         f"{ASSETS_DIR}{sep}c64u_studio/assets",
     ]
+    ca_bundle = _find_certifi_ca_bundle()
+    if ca_bundle is not None:
+        cmd.extend(["--add-data", f"{ca_bundle}{sep}assets"])
     if VENDOR_MODERNTTK_ATLAS.is_file():
         cmd.extend(["--add-data", f"{VENDOR_MODERNTTK_ATLAS}{sep}c64u_studio/_vendor/modernttk"])
     if VENDOR_MODERNTTK_LICENSE.is_file():
@@ -273,6 +291,9 @@ def build_installer(py_exe: str, dist_root: Path) -> None:
         p = ASSETS_DIR / icon_asset
         if p.is_file():
             cmd.extend(["--add-data", f"{p}{sep}assets"])
+    ca_bundle = _find_certifi_ca_bundle()
+    if ca_bundle is not None:
+        cmd.extend(["--add-data", f"{ca_bundle}{sep}assets"])
     if IS_WIN and SETUP_ICO.is_file():
         cmd.extend(["--icon", str(SETUP_ICO)])
     elif IS_MAC and SETUP_ICNS.is_file():

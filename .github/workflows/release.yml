@@ -78,7 +78,7 @@ jobs:
         run: uv sync --no-dev
 
       - name: Build native executables & release archives
-        run: uv run --with "pyinstaller>=6.10.0" python build_exe.py --package-release --version "${{ steps.ver.outputs.version }}" --arch "${{ matrix.arch }}"
+        run: uv run --with "pyinstaller>=6.10.0" --with certifi python build_exe.py --package-release --version "${{ steps.ver.outputs.version }}" --arch "${{ matrix.arch }}"
 
       - name: Verify packaged artifacts
         shell: bash

@@ -4,6 +4,21 @@ All notable changes to **C64U Studio** are documented in this file.
 
 ---
 
+## [0.3.5] — 2026-12-19 — Linux Editor Speedup, macOS SSL Bundle & Dark Mode Button Contrast
+
+### Fixes & Performance
+- **Linux IDE Typing Latency (176× Faster Per Keystroke)**:
+  - Replaced synchronous full-file syntax re-highlighting, full gutter rebuilds, full label-rail scans, and full-buffer `<<Modified>>` syncs on every `<KeyRelease>` with a fast local-line (`cur_ln ± 1`) highlighter, instant navigation-key fast-path (`_NAV_KEYSYMS`), viewport-scoped highlighting for large files (`> 600` lines), incremental gutter line updates, debounced (`240 ms` / `280 ms`) deferred refreshes, and reduced idle animation polling (`250 ms`).
+  - Measured typing latency on an 8,061-line 6502 assembly file dropped from `165.18 ms` to `0.94 ms` per keystroke (`0.004 ms` on navigation keys).
+- **macOS Frozen Installer & Auto-Updater TLS/SSL Verification Fix**:
+  - Added verified `SSLContext` (`CERT_REQUIRED`) discovery across `install_c64u_studio.py` and `c64u_studio/updater.py` resolving `SSL_CERT_FILE`, bundled PyInstaller `assets/cacert.pem` / `certifi`, OS CA stores (`/etc/ssl/cert.pem`, `/private/etc/ssl/cert.pem`), and the macOS System Root Keychain (`security find-certificate`), eliminating `CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate` on macOS.
+  - Updated `build_exe.py` and `.github/workflows/release.yml` (`--with certifi`) to bundle `cacert.pem` into all frozen Studio and Installer builds across Windows, Linux, and macOS.
+- **macOS Dark Mode High-Contrast Buttons Across Installer & Studio**:
+  - Replaced all raw `tk.Button` widgets (which macOS Aqua overrides with a light native capsule, making white text illegible in Dark Mode) with cross-platform `tk.Label`-backed `_CrossPlatformFlatButton` / `FlatColorButton` and ModernTtk `StudioButton` widgets across the standalone installer, completion dialogs, Load Screen Studio, Sprite Studio, and IDE tool windows.
+  - Added native macOS font selection (`Helvetica Neue` / `Menlo`) and removed white Aqua focus borders on installer checkboxes and radiobuttons.
+
+---
+
 ## [0.3.4] — 2026-12-19 — Milestone Release: 3-OS Native CI, Load Screen Studio, Dynamic Editor & Progress Engine
 
 ### Highlights

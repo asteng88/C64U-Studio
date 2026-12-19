@@ -29,7 +29,7 @@ from .asm_advisor import (
 from .basic_editor import PETSCII_QUICK_INSERT
 from .branch_viewer import BranchAnalysisReport, BranchTargetInfo, analyze_branches
 from .debugger import DebugSession, DebugSnapshot, DisasmLine
-from .modern_ui import HAS_MODERNTTK, StudioButton, StudioEntry, StudioScrollbar
+from .modern_ui import FlatColorButton, HAS_MODERNTTK, StudioButton, StudioEntry, StudioScrollbar
 from .monitor_sync import resolve_breakpoint_spec, sync_monitor_session
 from .platform_ui import default_mono_font, default_ui_font
 
@@ -82,7 +82,7 @@ def _make_btn(
         else (pal["danger"] if danger else (pal["accent"] if accent else pal["surface_alt"]))
     )
     fg = "#000000" if (success or accent) else ("#FFFFFF" if danger else pal["fg"])
-    return tk.Button(
+    return FlatColorButton(
         master,
         text=text,
         command=command,

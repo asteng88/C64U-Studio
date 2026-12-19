@@ -53,6 +53,7 @@ from .load_screen import (
     repack_load_screen_result,
 )
 from .modern_ui import (
+    FlatColorButton,
     StudioBadge,
     StudioButton,
     StudioCheckbox,
@@ -850,7 +851,7 @@ class LoadScreenStudioWindow:
         self._swatch_buttons = []
         for idx, hex_col in enumerate(C64_PALETTE_HEX):
             fg_txt = "#000000" if idx in (1, 3, 7, 13, 15) else "#FFFFFF"
-            sw = tk.Button(
+            sw = FlatColorButton(
                 swatch_row,
                 text=f"{idx:X}",
                 command=lambda ci=idx: self.set_active_color(ci),

@@ -771,6 +771,152 @@ def test_macos_app_bundle_env_installer_and_ci_workflow(tmp_path: Path, monkeypa
     wf_path = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml"
     assert wf_path.is_file()
     wf_txt = wf_path.read_text(encoding="utf-8")
-    for required in ("windows-latest", "ubuntu-latest", "macos-latest", "build_exe.py", "--package-release", "SHA256SUMS.txt"):
+    for required in ("windows-latest", "ubuntu-latest", "macos-latest", "build_exe.py", "--package-release", "SHA256SUMS.txt", "--with certifi"):
         assert required in wf_txt
+
+
+def test_ssl_context_discovery_for_frozen_macos_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify installer & updater build verified TLS contexts from bundled cacert.pem, SSL_CERT_FILE, or macOS Keychain."""
+    import ssl as _ssl
+    import sys as _sys
+
+    import build_exe
+    from c64u_studio import updater as upd_mod
+
+    # Locate a real PEM bundle on disk (certifi if installed, else create a fake context check)
+    cert_bundle = build_exe._find_certifi_ca_bundle()
+
+    # 1. Explicit SSL_CERT_FILE override is honored by both installer and updater
+    monkeypatch.setattr(installer, "_SSL_CONTEXT_CACHE", None)
+    monkeypatch.setattr(upd_mod, "_SSL_CTX_CACHE", None)
+    seen_cafile: list[str] = []
+    real_create = _ssl.create_default_context
+
+    def _spy_create(*args, **kwargs):
+        if kwargs.get("cafile"):
+            seen_cafile.append(str(kwargs["cafile"]))
+            return real_create()
+        return real_create(*args, **kwargs)
+
+    fake_pem = tmp_path / "custom_ca.pem"
+    fake_pem.write_text("-----BEGIN CERTIFICATE-----\n" + ("A" * 1200) + "\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    monkeypatch.setenv("SSL_CERT_FILE", str(fake_pem))
+    monkeypatch.setattr(_ssl, "create_default_context", _spy_create)
+
+    ctx_inst = installer.build_ssl_context()
+    ctx_upd = upd_mod._build_ssl_context()
+    assert isinstance(ctx_inst, _ssl.SSLContext) and ctx_inst.verify_mode == _ssl.CERT_REQUIRED
+    assert isinstance(ctx_upd, _ssl.SSLContext) and ctx_upd.verify_mode == _ssl.CERT_REQUIRED
+    assert seen_cafile == [str(fake_pem), str(fake_pem)]
+
+    # 2. Frozen PyInstaller _MEIPASS/assets/cacert.pem is preferred when SSL_CERT_FILE is unset
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.setattr(installer, "_SSL_CONTEXT_CACHE", None)
+    monkeypatch.setattr(upd_mod, "_SSL_CTX_CACHE", None)
+    seen_cafile.clear()
+    meipass_dir = tmp_path / "meipass"
+    bundled_ca = meipass_dir / "assets" / "cacert.pem"
+    bundled_ca.parent.mkdir(parents=True)
+    if cert_bundle is not None:
+        bundled_ca.write_bytes(cert_bundle.read_bytes())
+    else:
+        bundled_ca.write_text("-----BEGIN CERTIFICATE-----\n" + ("B" * 1500) + "\n-----END CERTIFICATE-----\n", encoding="utf-8")
+    monkeypatch.setattr(_sys, "_MEIPASS", str(meipass_dir), raising=False)
+
+    ctx_inst2 = installer.build_ssl_context()
+    ctx_upd2 = upd_mod._build_ssl_context()
+    assert ctx_inst2.verify_mode == _ssl.CERT_REQUIRED
+    assert ctx_upd2.verify_mode == _ssl.CERT_REQUIRED
+    assert seen_cafile == [str(bundled_ca), str(bundled_ca)]
+
+    # 3. macOS SystemRootCertificates.keychain fallback loads certificates via `security find-certificate`
+    monkeypatch.setattr(installer, "_SSL_CONTEXT_CACHE", None)
+    monkeypatch.setattr(upd_mod, "_SSL_CTX_CACHE", None)
+    monkeypatch.setattr(_sys, "_MEIPASS", str(tmp_path / "empty_meipass"), raising=False)
+    monkeypatch.setattr(_sys, "platform", "darwin")
+    monkeypatch.setattr(installer.shutil, "which", lambda cmd: "/usr/bin/security" if cmd == "security" else None)
+    monkeypatch.setattr(upd_mod.shutil, "which", lambda cmd: "/usr/bin/security" if cmd == "security" else None)
+
+    loaded_cadata: list[str] = []
+
+    class _DummyCtx:
+        verify_mode = _ssl.CERT_REQUIRED
+
+        def load_verify_locations(self, *, cafile=None, capath=None, cadata=None):
+            if cadata:
+                loaded_cadata.append(str(cadata))
+
+    monkeypatch.setattr(_ssl, "create_default_context", lambda *a, **kw: _DummyCtx())
+    fake_proc = mock.Mock(returncode=0, stdout="-----BEGIN CERTIFICATE-----\nKEYCHAIN\n-----END CERTIFICATE-----\n")
+    monkeypatch.setattr(installer.subprocess, "run", lambda *a, **kw: fake_proc)
+    monkeypatch.setattr(upd_mod.subprocess, "run", lambda *a, **kw: fake_proc)
+
+    # Hide local certifi & unix system paths so the macOS Keychain fallback is exercised deterministically
+    orig_is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: False if "cert" in str(self).lower() or "ca-" in str(self).lower() else orig_is_file(self))
+
+    ctx_mac_inst = installer.build_ssl_context()
+    ctx_mac_upd = upd_mod._build_ssl_context()
+    assert ctx_mac_inst.verify_mode == _ssl.CERT_REQUIRED
+    assert ctx_mac_upd.verify_mode == _ssl.CERT_REQUIRED
+    assert len(loaded_cadata) == 2 and all("KEYCHAIN" in pem for pem in loaded_cadata)
+
+    # Restore clean cache
+    monkeypatch.setattr(installer, "_SSL_CONTEXT_CACHE", None)
+    monkeypatch.setattr(upd_mod, "_SSL_CTX_CACHE", None)
+
+
+def test_installer_buttons_use_cross_platform_high_contrast_labels(tmp_path: Path) -> None:
+    """Verify installer buttons avoid macOS Aqua tk.Button white-on-white bug and maintain strong contrast."""
+
+    def _rel_luminance(hex_color: str) -> float:
+        h = hex_color.lstrip("#")
+        vals = []
+        for i in (0, 2, 4):
+            c = int(h[i : i + 2], 16) / 255.0
+            vals.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+
+    def _contrast(fg_hex: str, bg_hex: str) -> float:
+        l1, l2 = _rel_luminance(fg_hex), _rel_luminance(bg_hex)
+        hi, lo = max(l1, l2), min(l1, l2)
+        return (hi + 0.05) / (lo + 0.05)
+
+    plat = installer.PlatformInfo(os_name="macos", arch="arm64", distro_id="macos", pkg_manager="brew")
+    gui = installer.InstallerGUI(plat, tmp_path / "inst")
+    try:
+        gui.root.withdraw()
+        gui.root.update_idletasks()
+        for btn in (gui.btn_browse, gui.btn_install, gui.btn_uninstall, gui.btn_launch, gui.btn_close):
+            # Must be Label-backed (never tk.Button, which ignores bg on macOS Aqua Dark Mode)
+            assert isinstance(btn, tk.Label)
+            assert not isinstance(btn, tk.Button)
+            bg = str(btn.cget("bg"))
+            fg = str(btn.cget("fg"))
+            ratio = _contrast(fg, bg)
+            if btn.cget("state") == "normal":
+                assert ratio >= 4.5, f"Button {btn.cget('text')!r} contrast {ratio:.2f} too low ({fg} on {bg})"
+            else:
+                assert ratio >= 3.0, f"Disabled button {btn.cget('text')!r} contrast {ratio:.2f} too low ({fg} on {bg})"
+
+        # Dynamic state & invoke behavior
+        clicked: list[str] = []
+        test_btn = gui._make_button(gui.root, text="Test", command=lambda: clicked.append("ok"), bg=gui.ACCENT, fg="#FFFFFF")
+        test_btn.invoke()
+        assert clicked == ["ok"]
+        test_btn.configure(state="disabled")
+        assert test_btn.cget("state") == "disabled"
+        test_btn.invoke()
+        assert clicked == ["ok"]  # disabled button ignores invoke
+        test_btn.configure(state="normal", bg=gui.DANGER)
+        assert test_btn.cget("bg").upper() == gui.DANGER.upper()
+        test_btn.invoke()
+        assert clicked == ["ok", "ok"]
+    finally:
+        try:
+            gui.root.destroy()
+        except Exception:
+            pass
+
+
 

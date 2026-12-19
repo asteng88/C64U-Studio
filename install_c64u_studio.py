@@ -53,6 +53,7 @@ if _sys.stdout is None:
 if _sys.stderr is None:
     _sys.stderr = open(os.devnull, "w", encoding="utf-8")
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -66,7 +67,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-INSTALLER_VERSION = "0.3.4"
+INSTALLER_VERSION = "0.3.5"
 APP_DISPLAY_NAME = "C64U Studio"
 APP_PUBLISHER = "Andrew Thomas (C64U Studio)"
 WINDOWS_UNINSTALL_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\C64U-Studio"
@@ -659,6 +660,99 @@ def select_release_asset(
     return (None, None, 0, None)
 
 
+_SSL_CONTEXT_CACHE: Optional[ssl.SSLContext] = None
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Build a verified TLS SSLContext that works reliably on frozen macOS, Linux, and Windows builds.
+
+    Standalone Python builds on macOS (e.g. python-build-standalone / uv / PyInstaller) often compile
+    OpenSSL with a build-host CA path that does not exist on end-user Macs, triggering
+    ``CERTIFICATE_VERIFY_FAILED: unable to get local issuer certificate``.
+    """
+    global _SSL_CONTEXT_CACHE
+    if _SSL_CONTEXT_CACHE is not None:
+        return _SSL_CONTEXT_CACHE
+
+    # 1. Explicit SSL_CERT_FILE env override
+    env_ca = os.environ.get("SSL_CERT_FILE", "").strip()
+    if env_ca and Path(env_ca).is_file():
+        _SSL_CONTEXT_CACHE = ssl.create_default_context(cafile=env_ca)
+        return _SSL_CONTEXT_CACHE
+
+    # 2. Bundled cacert.pem inside PyInstaller frozen app or certifi package
+    meipass = getattr(sys, "_MEIPASS", None)
+    ca_candidates: List[Path] = []
+    if meipass:
+        mp = Path(meipass)
+        ca_candidates.extend([
+            mp / "assets" / "cacert.pem",
+            mp / "certifi" / "cacert.pem",
+            mp / "cacert.pem",
+        ])
+    try:
+        import certifi  # type: ignore
+
+        ca_candidates.append(Path(certifi.where()))
+    except Exception:
+        pass
+
+    # 3. Standard system CA certificate bundles (macOS & Linux)
+    ca_candidates.extend([
+        Path("/etc/ssl/cert.pem"),
+        Path("/private/etc/ssl/cert.pem"),
+        Path("/opt/homebrew/etc/openssl@3/cert.pem"),
+        Path("/usr/local/etc/openssl@3/cert.pem"),
+        Path("/etc/ssl/certs/ca-certificates.crt"),
+        Path("/etc/pki/tls/certs/ca-bundle.crt"),
+        Path("/etc/ssl/ca-bundle.pem"),
+    ])
+
+    for cand in ca_candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 1024:
+                _SSL_CONTEXT_CACHE = ssl.create_default_context(cafile=str(cand))
+                return _SSL_CONTEXT_CACHE
+        except OSError:
+            continue
+
+    # 4. macOS System Keychain fallback (always present on macOS even without Homebrew/certifi)
+    if sys.platform == "darwin" and shutil.which("security"):
+        try:
+            proc = subprocess.run(
+                [
+                    "security",
+                    "find-certificate",
+                    "-a",
+                    "-p",
+                    "/System/Library/Keychains/SystemRootCertificates.keychain",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and "BEGIN CERTIFICATE" in proc.stdout:
+                ctx = ssl.create_default_context()
+                ctx.load_verify_locations(cadata=proc.stdout)
+                _SSL_CONTEXT_CACHE = ctx
+                return _SSL_CONTEXT_CACHE
+        except Exception:
+            pass
+
+    _SSL_CONTEXT_CACHE = ssl.create_default_context()
+    return _SSL_CONTEXT_CACHE
+
+
+def _urlopen_verified(req: urllib.request.Request, *, timeout: float) -> Any:
+    """Open an HTTP(S) request with our cross-platform verified SSLContext."""
+    ssl_ctx = build_ssl_context()
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx)
+    except TypeError:
+        # Compatibility with minimal unit-test stubs that mock urlopen(req, timeout=...)
+        return urllib.request.urlopen(req, timeout=timeout)
+
+
 def fetch_latest_release(repo: str = GITHUB_REPO, timeout: float = 15.0) -> Optional[Dict[str, Any]]:
     """Fetch latest GitHub release metadata JSON, returning None if no releases exist."""
     url = f"https://api.github.com/repos/{repo}/releases/latest"
@@ -670,7 +764,7 @@ def fetch_latest_release(repo: str = GITHUB_REPO, timeout: float = 15.0) -> Opti
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_verified(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             return data if isinstance(data, dict) else None
     except urllib.error.HTTPError as exc:
@@ -696,7 +790,7 @@ def download_verified(
     tmp = dest.with_name(dest.name + ".tmp_download")
     req = urllib.request.Request(url, headers={"User-Agent": "C64U-Studio-Installer/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_verified(req, timeout=timeout) as resp:
             cl = resp.headers.get("Content-Length")
             total = int(cl) if (cl and cl.isdigit()) else 0
             hasher = hashlib.sha256()
@@ -2456,10 +2550,244 @@ class InstallerGUI:
             arrowcolor=self.MUTED,
         )
 
+    def _make_button(
+        self,
+        parent: Any,
+        *,
+        text: str,
+        command: Optional[Callable[[], Any]] = None,
+        bg: str = "#334155",
+        fg: str = "#F8FAFC",
+        activebackground: Optional[str] = None,
+        activeforeground: Optional[str] = None,
+        disabled_bg: str = "#1E293B",
+        disabled_fg: str = "#64748B",
+        state: str = "normal",
+        font: Any = None,
+        padx: int = 14,
+        pady: int = 6,
+        cursor: str = "hand2",
+    ) -> Any:
+        """Create a cross-platform flat button backed by ``tk.Label``.
+
+        macOS Aqua ``tk.Button`` ignores ``bg``/``activebackground`` and draws a light native
+        capsule even in macOS Dark Mode, rendering ``fg="#FFFFFF"`` as illegible white-on-white.
+        A ``tk.Label``-backed button honors exact dark/accent ``bg`` and high-contrast ``fg``
+        identically across macOS (Dark & Light Mode), Windows, and Linux.
+        """
+        tk = self.tk
+        cls = getattr(self, "_flat_btn_cls", None)
+        if cls is None:
+
+            class _CrossPlatformFlatButton(tk.Label):  # type: ignore[misc,valid-type]
+                def __init__(
+                    self,
+                    master: Any,
+                    *,
+                    text: str = "",
+                    command: Optional[Callable[[], Any]] = None,
+                    bg: str = "#334155",
+                    fg: str = "#F8FAFC",
+                    activebackground: Optional[str] = None,
+                    activeforeground: Optional[str] = None,
+                    disabled_bg: str = "#1E293B",
+                    disabled_fg: str = "#64748B",
+                    state: str = "normal",
+                    font: Any = None,
+                    padx: int = 14,
+                    pady: int = 6,
+                    cursor: str = "hand2",
+                ) -> None:
+                    self._command = command
+                    self._normal_bg = bg
+                    self._normal_fg = fg
+                    self._hover_bg = activebackground or bg
+                    self._hover_fg = activeforeground or fg
+                    self._disabled_bg = disabled_bg
+                    self._disabled_fg = disabled_fg
+                    self._enabled_cursor = cursor
+                    self._btn_state = "disabled" if str(state).lower() == "disabled" else "normal"
+                    self._hovered = False
+                    self._focused = False
+
+                    lbl_kw: Dict[str, Any] = {
+                        "text": text,
+                        "padx": padx,
+                        "pady": pady,
+                        "relief": "flat",
+                        "bd": 0,
+                        "highlightthickness": 1,
+                        "takefocus": 1 if self._btn_state == "normal" else 0,
+                        "anchor": "center",
+                    }
+                    if font is not None:
+                        lbl_kw["font"] = font
+                    super().__init__(master, **lbl_kw)
+                    self._apply_visuals()
+
+                    self.bind("<Enter>", self._on_enter, add="+")
+                    self.bind("<Leave>", self._on_leave, add="+")
+                    self.bind("<ButtonPress-1>", self._on_press, add="+")
+                    self.bind("<ButtonRelease-1>", self._on_release, add="+")
+                    self.bind("<FocusIn>", self._on_focus_in, add="+")
+                    self.bind("<FocusOut>", self._on_focus_out, add="+")
+                    self.bind("<Return>", self._on_key_activate, add="+")
+                    self.bind("<space>", self._on_key_activate, add="+")
+
+                def _apply_visuals(self) -> None:
+                    if self._btn_state == "disabled":
+                        cur_bg = self._disabled_bg
+                        cur_fg = self._disabled_fg
+                        border = "#334155"
+                        cur_cursor = ""
+                        tf = 0
+                    elif self._hovered:
+                        cur_bg = self._hover_bg
+                        cur_fg = self._hover_fg
+                        border = "#38BDF8" if self._focused else self._hover_bg
+                        cur_cursor = self._enabled_cursor
+                        tf = 1
+                    else:
+                        cur_bg = self._normal_bg
+                        cur_fg = self._normal_fg
+                        border = "#38BDF8" if self._focused else self._normal_bg
+                        cur_cursor = self._enabled_cursor
+                        tf = 1
+                    super().configure(
+                        bg=cur_bg,
+                        fg=cur_fg,
+                        cursor=cur_cursor,
+                        takefocus=tf,
+                        highlightbackground=border,
+                        highlightcolor="#38BDF8",
+                    )
+
+                def _on_enter(self, _event: Any = None) -> None:
+                    self._hovered = True
+                    self._apply_visuals()
+
+                def _on_leave(self, _event: Any = None) -> None:
+                    self._hovered = False
+                    self._apply_visuals()
+
+                def _on_press(self, _event: Any = None) -> None:
+                    if self._btn_state == "normal":
+                        try:
+                            self.focus_set()
+                        except Exception:
+                            pass
+
+                def _on_release(self, event: Any = None) -> None:
+                    if self._btn_state != "normal":
+                        return
+                    if event is not None:
+                        w = self.winfo_width()
+                        h = self.winfo_height()
+                        if not (0 <= event.x <= w and 0 <= event.y <= h):
+                            return
+                    self.invoke()
+
+                def _on_focus_in(self, _event: Any = None) -> None:
+                    self._focused = True
+                    self._apply_visuals()
+
+                def _on_focus_out(self, _event: Any = None) -> None:
+                    self._focused = False
+                    self._apply_visuals()
+
+                def _on_key_activate(self, _event: Any = None) -> str:
+                    if self._btn_state == "normal":
+                        self.invoke()
+                    return "break"
+
+                def invoke(self) -> Any:
+                    if self._btn_state == "normal" and callable(self._command):
+                        return self._command()
+                    return None
+
+                def configure(self, cnf: Optional[Dict[str, Any]] = None, **kw: Any) -> Any:
+                    opts: Dict[str, Any] = {}
+                    if cnf:
+                        opts.update(cnf)
+                    opts.update(kw)
+                    if not opts:
+                        return super().configure()
+                    visual_changed = False
+                    if "command" in opts:
+                        self._command = opts.pop("command")
+                    if "bg" in opts:
+                        self._normal_bg = str(opts.pop("bg"))
+                        visual_changed = True
+                    if "background" in opts:
+                        self._normal_bg = str(opts.pop("background"))
+                        visual_changed = True
+                    if "fg" in opts:
+                        self._normal_fg = str(opts.pop("fg"))
+                        visual_changed = True
+                    if "foreground" in opts:
+                        self._normal_fg = str(opts.pop("foreground"))
+                        visual_changed = True
+                    if "activebackground" in opts:
+                        self._hover_bg = str(opts.pop("activebackground"))
+                        visual_changed = True
+                    if "activeforeground" in opts:
+                        self._hover_fg = str(opts.pop("activeforeground"))
+                        visual_changed = True
+                    if "disabled_bg" in opts:
+                        self._disabled_bg = str(opts.pop("disabled_bg"))
+                        visual_changed = True
+                    if "disabled_fg" in opts:
+                        self._disabled_fg = str(opts.pop("disabled_fg"))
+                        visual_changed = True
+                    if "state" in opts:
+                        st = str(opts.pop("state")).lower()
+                        self._btn_state = "disabled" if st == "disabled" else "normal"
+                        if self._btn_state == "disabled":
+                            self._hovered = False
+                        visual_changed = True
+                    if opts:
+                        super().configure(**opts)
+                    if visual_changed:
+                        self._apply_visuals()
+                    return None
+
+                config = configure
+
+                def cget(self, key: str) -> Any:
+                    if key == "state":
+                        return self._btn_state
+                    return super().cget(key)
+
+                def __getitem__(self, key: str) -> Any:
+                    if key == "state":
+                        return self._btn_state
+                    return super().__getitem__(key)
+
+            self._flat_btn_cls = _CrossPlatformFlatButton
+            cls = _CrossPlatformFlatButton
+
+        return cls(
+            parent,
+            text=text,
+            command=command,
+            bg=bg,
+            fg=fg,
+            activebackground=activebackground,
+            activeforeground=activeforeground,
+            disabled_bg=disabled_bg,
+            disabled_fg=disabled_fg,
+            state=state,
+            font=font,
+            padx=padx,
+            pady=pady,
+            cursor=cursor,
+        )
+
     def _build_ui(self) -> None:
         tk = self.tk
         ttk = self.ttk
-        ui_font = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+        ui_font = "Segoe UI" if os.name == "nt" else ("Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans")
+        mono_font = "Consolas" if os.name == "nt" else ("Menlo" if sys.platform == "darwin" else "DejaVu Sans Mono")
 
         # Header
         header = tk.Frame(self.root, bg=self.CARD, highlightbackground=self.BORDER, highlightthickness=1)
@@ -2512,10 +2840,10 @@ class InstallerGUI:
             highlightbackground=self.BORDER,
             highlightcolor=self.ACCENT,
             highlightthickness=1,
-            font=("Consolas", 10) if os.name == "nt" else ("DejaVu Sans Mono", 10),
+            font=(mono_font, 10),
         )
         self.entry_dir.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
-        self.btn_browse = tk.Button(
+        self.btn_browse = self._make_button(
             row,
             text="Browse...",
             command=self._browse_dir,
@@ -2523,9 +2851,9 @@ class InstallerGUI:
             fg=self.FG,
             activebackground="#475569",
             activeforeground=self.FG,
-            relief="flat",
+            font=(ui_font, 9, "bold"),
             padx=14,
-            pady=5,
+            pady=6,
             cursor="hand2",
         )
         self.btn_browse.pack(side="right")
@@ -2564,6 +2892,8 @@ class InstallerGUI:
             activebackground="#172554",
             activeforeground=self.FG,
             selectcolor=self.LOG_BG,
+            bd=0,
+            highlightthickness=0,
             font=(ui_font, 9, "bold"),
             cursor="hand2",
         )
@@ -2579,6 +2909,8 @@ class InstallerGUI:
             activebackground="#172554",
             activeforeground="#FCA5A5",
             selectcolor=self.LOG_BG,
+            bd=0,
+            highlightthickness=0,
             font=(ui_font, 9, "bold"),
             cursor="hand2",
         )
@@ -2616,6 +2948,8 @@ class InstallerGUI:
                 activebackground=self.CARD,
                 activeforeground=self.FG,
                 selectcolor=self.LOG_BG,
+                bd=0,
+                highlightthickness=0,
                 anchor="w",
             )
             cb.pack(fill="x", pady=1)
@@ -2630,6 +2964,8 @@ class InstallerGUI:
             activebackground=self.CARD,
             activeforeground="#FCA5A5",
             selectcolor=self.LOG_BG,
+            bd=0,
+            highlightthickness=0,
             anchor="w",
         )
 
@@ -2638,7 +2974,7 @@ class InstallerGUI:
         footer = tk.Frame(self.root, bg=self.BG)
         footer.pack(side="bottom", fill="x", padx=16, pady=(6, 14))
 
-        self.btn_install = tk.Button(
+        self.btn_install = self._make_button(
             footer,
             text="Install C64U Studio",
             command=self._start_primary_action,
@@ -2646,9 +2982,6 @@ class InstallerGUI:
             fg="#FFFFFF",
             activebackground=self.ACCENT_HOVER,
             activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
             padx=18,
             pady=9,
             font=(ui_font, 10, "bold"),
@@ -2656,7 +2989,7 @@ class InstallerGUI:
         )
         self.btn_install.pack(side="left")
 
-        self.btn_uninstall = tk.Button(
+        self.btn_uninstall = self._make_button(
             footer,
             text="Uninstall",
             command=self._start_uninstall,
@@ -2664,9 +2997,6 @@ class InstallerGUI:
             fg="#FFFFFF",
             activebackground=self.DANGER_HOVER,
             activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
             padx=14,
             pady=9,
             font=(ui_font, 10, "bold"),
@@ -2675,7 +3005,7 @@ class InstallerGUI:
         )
         self.btn_uninstall.pack(side="left", padx=(8, 0))
 
-        self.btn_launch = tk.Button(
+        self.btn_launch = self._make_button(
             footer,
             text="Launch C64U Studio",
             command=self._launch_installed,
@@ -2683,9 +3013,6 @@ class InstallerGUI:
             fg="#052E16",
             activebackground="#059669",
             activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
             padx=14,
             pady=9,
             font=(ui_font, 10, "bold"),
@@ -2694,7 +3021,7 @@ class InstallerGUI:
         )
         self.btn_launch.pack(side="left", padx=(8, 0))
 
-        self.btn_close = tk.Button(
+        self.btn_close = self._make_button(
             footer,
             text="Close",
             command=self._on_close,
@@ -2702,9 +3029,7 @@ class InstallerGUI:
             fg=self.FG,
             activebackground="#475569",
             activeforeground=self.FG,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
+            font=(ui_font, 10, "bold"),
             padx=18,
             pady=9,
             cursor="hand2",
@@ -2746,7 +3071,7 @@ class InstallerGUI:
             relief="flat",
             wrap="word",
             state="disabled",
-            font=("Consolas", 9) if os.name == "nt" else ("DejaVu Sans Mono", 9),
+            font=(mono_font, 9),
             padx=8,
             pady=6,
         )
@@ -2950,12 +3275,13 @@ class InstallerGUI:
             btn_row = tk.Frame(inner, bg=self.CARD)
             btn_row.pack(side="bottom", fill="x", pady=(10, 0))
 
+            dlg_font = "Segoe UI" if os.name == "nt" else ("Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans")
             tk.Label(
                 inner,
                 text=heading,
                 bg=self.CARD,
                 fg=self.WARN,
-                font=("Segoe UI", 11, "bold") if os.name == "nt" else ("DejaVu Sans", 11, "bold"),
+                font=(dlg_font, 11, "bold"),
                 anchor="w",
             ).pack(side="top", fill="x", pady=(0, 8))
 
@@ -2967,7 +3293,7 @@ class InstallerGUI:
                 justify="left",
                 wraplength=500,
                 anchor="w",
-                font=("Segoe UI", 9) if os.name == "nt" else ("DejaVu Sans", 9),
+                font=(dlg_font, 9),
             ).pack(side="top", fill="x", pady=(0, 6))
 
             def _pick(key: str) -> None:
@@ -2975,7 +3301,7 @@ class InstallerGUI:
                 dlg.destroy()
 
             for key, text, color in buttons:
-                tk.Button(
+                self._make_button(
                     btn_row,
                     text=text,
                     command=lambda k=key: _pick(k),
@@ -2983,7 +3309,7 @@ class InstallerGUI:
                     fg="#FFFFFF",
                     activebackground=color,
                     activeforeground="#FFFFFF",
-                    relief="flat",
+                    font=(dlg_font, 9, "bold"),
                     padx=12,
                     pady=6,
                     cursor="hand2",

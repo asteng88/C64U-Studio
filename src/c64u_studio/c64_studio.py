@@ -3013,6 +3013,11 @@ class C64StudioApp:
         self._last_label_entries = None
         self._last_agy_tick_sec = -1
         self._last_prompt_lbl_text = ""
+        self._asm_highlight_after_id: Optional[str] = None
+        self._py_highlight_after_id: Optional[str] = None
+        self._asm_scroll_hl_after_id: Optional[str] = None
+        self._py_scroll_hl_after_id: Optional[str] = None
+        self._modified_sync_after_id: Optional[str] = None
         self.build_format_var = tk.StringVar(master=self.root, value="prg")
         self._suppress_auto_package: bool = False
         self.last_asm: str = ""
@@ -3254,6 +3259,11 @@ class C64StudioApp:
         self._last_label_entries = None
         self._last_agy_tick_sec = -1
         self._last_prompt_lbl_text = ""
+        self._asm_highlight_after_id = None
+        self._py_highlight_after_id = None
+        self._asm_scroll_hl_after_id = None
+        self._py_scroll_hl_after_id = None
+        self._modified_sync_after_id = None
         self._build_modern_ui()
 
     def _build_modern_ui(self) -> None:
@@ -5827,29 +5837,18 @@ class C64StudioApp:
             widget.tag_configure("find_match", background=syn["find_bg"], foreground=syn["find_fg"])
             widget.tag_configure("agy_edit_line", background=syn["edit_bg"], foreground=syn["edit_fg"])
 
-    def _highlight_asm_editor(self) -> None:
-        import bisect
+    _SYNTAX_TAGS: tuple[str, ...] = ("opcode", "directive", "number", "label", "hardware", "string", "comment")
+    _NAV_KEYSYMS: frozenset[str] = frozenset({
+        "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+        "Meta_L", "Meta_R", "Super_L", "Super_R", "Caps_Lock", "Num_Lock",
+        "Scroll_Lock", "Escape", "Left", "Right", "Up", "Down",
+        "Prior", "Next", "Home", "End", "Insert",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    })
+    _LARGE_FILE_LINE_THRESHOLD: int = 600
 
-        text = self.asm_text.get("1.0", "end-1c")
-        for tag in ("opcode", "directive", "number", "label", "hardware", "string", "comment"):
-            self.asm_text.tag_remove(tag, "1.0", tk.END)
-
-        if not text:
-            self._update_asm_gutter_and_labels(text)
-            return
-
-        # Precompute line start offsets so converting char offset -> "line.col" is O(log L) instead of O(N) in Tk
-        line_starts = [0]
-        for idx, ch in enumerate(text):
-            if ch == "\n":
-                line_starts.append(idx + 1)
-
-        def _pos_to_index(pos: int) -> str:
-            ln = bisect.bisect_right(line_starts, pos)
-            col = pos - line_starts[ln - 1]
-            return f"{ln}.{col}"
-
-        for pattern, tag in (
+    def _asm_syntax_rules(self) -> tuple[tuple[re.Pattern[str], str], ...]:
+        return (
             (ASM_OPCODES_PATTERN, "opcode"),
             (ASM_DIRECTIVES_PATTERN, "directive"),
             (ASM_HEX_PATTERN, "number"),
@@ -5857,30 +5856,130 @@ class C64StudioApp:
             (ASM_LABEL_PATTERN, "label"),
             (STRING_PATTERN, "string"),
             (ASM_COMMENT_PATTERN, "comment"),
-        ):
+        )
+
+    def _py_syntax_rules(self) -> tuple[tuple[re.Pattern[str], str], ...]:
+        if self.file_mode == "c":
+            return (
+                (C_KEYWORDS_PATTERN, "opcode"),
+                (C_PREPROC_PATTERN, "directive"),
+                (ASM_HEX_PATTERN, "number"),
+                (C_HW_PATTERN, "hardware"),
+                (STRING_PATTERN, "string"),
+                (C_COMMENT_PATTERN, "comment"),
+            )
+        if self.file_mode == "basic":
+            return (
+                (BASIC_KEYWORDS_PATTERN, "opcode"),
+                (BASIC_LINENO_PATTERN, "number"),
+                (BASIC_LABEL_PATTERN, "label"),
+                (STRING_PATTERN, "string"),
+                (BASIC_PETSCII_PATTERN, "hardware"),
+                (BASIC_COMMENT_PATTERN, "comment"),
+            )
+        return (
+            (PY_KEYWORDS_PATTERN, "opcode"),
+            (PY_INTRINSICS_PATTERN, "directive"),
+            (ASM_HEX_PATTERN, "number"),
+            (STRING_PATTERN, "string"),
+            (PY_COMMENT_PATTERN, "comment"),
+        )
+
+    def _visible_line_range(self, widget: tk.Text, margin: int = 120) -> tuple[int, int, int]:
+        """Return `(start_line, end_line, total_lines)` covering the visible viewport ± `margin` lines."""
+        try:
+            total_lines = max(1, int(widget.index("end-1c").split(".")[0]))
+        except Exception:
+            return (1, 1, 1)
+        if total_lines <= self._LARGE_FILE_LINE_THRESHOLD:
+            return (1, total_lines, total_lines)
+        try:
+            h = max(1, int(widget.winfo_height()))
+            top_ln = int(widget.index("@0,0").split(".")[0])
+            bot_ln = int(widget.index(f"@0,{h}").split(".")[0])
+        except Exception:
+            top_ln, bot_ln = 1, min(total_lines, 120)
+        start_ln = max(1, top_ln - margin)
+        end_ln = min(total_lines, bot_ln + margin)
+        return (start_ln, end_ln, total_lines)
+
+    def _highlight_text_line_range(
+        self,
+        widget: tk.Text,
+        start_ln: int,
+        end_ln: int,
+        syntax_rules: tuple[tuple[re.Pattern[str], str], ...],
+    ) -> None:
+        """Fast O(window) syntax highlighter for lines `[start_ln..end_ln]` (1-indexed, inclusive)."""
+        import bisect
+
+        if end_ln < start_ln:
+            return
+        start_idx = f"{start_ln}.0"
+        end_idx = f"{end_ln}.end"
+        for tag in self._SYNTAX_TAGS:
+            widget.tag_remove(tag, start_idx, end_idx)
+
+        chunk = widget.get(start_idx, end_idx)
+        if not chunk:
+            return
+
+        line_starts = [0]
+        pos = -1
+        while True:
+            pos = chunk.find("\n", pos + 1)
+            if pos == -1:
+                break
+            line_starts.append(pos + 1)
+
+        base_ln = start_ln - 1
+
+        def _pos_to_index(p: int) -> str:
+            ln = bisect.bisect_right(line_starts, p)
+            col = p - line_starts[ln - 1]
+            return f"{base_ln + ln}.{col}"
+
+        for pattern, tag in syntax_rules:
             spans: list[str] = []
-            for m in pattern.finditer(text):
+            for m in pattern.finditer(chunk):
                 spans.append(_pos_to_index(m.start()))
                 spans.append(_pos_to_index(m.end()))
             if spans:
-                # Batch tag_add in chunks of 2000 indices for instant Tk rendering on 10,000+ line files
                 for i in range(0, len(spans), 2000):
-                    self.asm_text.tag_add(tag, *spans[i : i + 2000])
+                    widget.tag_add(tag, *spans[i : i + 2000])
 
-        self._update_asm_gutter_and_labels(text)
+    def _sync_gutter_line_count(self, gutter: tk.Text, editor: tk.Text, attr_name: str, line_count: int) -> None:
+        """Update line-number gutter incrementally when lines are added/removed to avoid full rebuilds."""
+        prev_count = getattr(self, attr_name, 0)
+        if prev_count != line_count:
+            gutter.configure(state="normal")
+            if prev_count > 0 and line_count > prev_count and (line_count - prev_count) <= 64:
+                extra = "\n" + "\n".join(f"{i:4d}" for i in range(prev_count + 1, line_count + 1))
+                gutter.insert("end-1c", extra)
+            elif prev_count > 0 and line_count < prev_count and (prev_count - line_count) <= 64:
+                gutter.delete(f"{line_count}.end", tk.END)
+            else:
+                gutter_str = "\n".join(f"{i:4d}" for i in range(1, line_count + 1))
+                gutter.delete("1.0", tk.END)
+                gutter.insert("1.0", gutter_str)
+            gutter.configure(state="disabled")
+            setattr(self, attr_name, line_count)
+        gutter.yview_moveto(editor.yview()[0])
+
+    def _highlight_asm_editor(self, *, full_labels: bool = True) -> None:
+        start_ln, end_ln, total_lines = self._visible_line_range(self.asm_text)
+        self._highlight_text_line_range(self.asm_text, start_ln, end_ln, self._asm_syntax_rules())
+        self._sync_gutter_line_count(self.asm_gutter, self.asm_text, "_last_asm_gutter_lines", total_lines)
+        if full_labels:
+            self._update_asm_labels_rail(self.asm_text.get("1.0", "end-1c"))
 
     def _update_asm_gutter_and_labels(self, text: str) -> None:
-        lines = text.split("\n")
-        line_count = max(1, len(lines))
-        if getattr(self, "_last_asm_gutter_lines", 0) != line_count:
-            gutter_str = "\n".join(f"{i:4d}" for i in range(1, line_count + 1))
-            self.asm_gutter.configure(state="normal")
-            self.asm_gutter.delete("1.0", tk.END)
-            self.asm_gutter.insert("1.0", gutter_str)
-            self.asm_gutter.configure(state="disabled")
-            self._last_asm_gutter_lines = line_count
-        self.asm_gutter.yview_moveto(self.asm_text.yview()[0])
+        line_count = max(1, text.count("\n") + 1)
+        self._sync_gutter_line_count(self.asm_gutter, self.asm_text, "_last_asm_gutter_lines", line_count)
+        self._update_asm_labels_rail(text)
 
+    def _update_asm_labels_rail(self, text: str) -> None:
+        lines = text.split("\n")
         # Refresh 6502 Label & Subroutine Navigator without scroll-jumping or flickering
         new_entries: list[str] = []
         new_map: list[int] = []
@@ -5923,87 +6022,114 @@ class C64StudioApp:
         self._last_label_entries = new_entries
 
     def _highlight_py_editor(self) -> None:
-        import bisect
+        start_ln, end_ln, total_lines = self._visible_line_range(self.py_text)
+        self._highlight_text_line_range(self.py_text, start_ln, end_ln, self._py_syntax_rules())
+        self._sync_gutter_line_count(self.py_gutter, self.py_text, "_last_py_gutter_lines", total_lines)
 
-        text = self.py_text.get("1.0", "end-1c")
-        for tag in ("opcode", "directive", "number", "label", "hardware", "string", "comment"):
-            self.py_text.tag_remove(tag, "1.0", tk.END)
+    def _schedule_asm_scroll_highlight(self) -> None:
+        if not getattr(self, "_in_mainloop", False):
+            return
+        try:
+            total_lines = int(self.asm_text.index("end-1c").split(".")[0])
+        except Exception:
+            return
+        if total_lines <= self._LARGE_FILE_LINE_THRESHOLD:
+            return
+        if self._asm_scroll_hl_after_id is not None:
+            try:
+                self.root.after_cancel(self._asm_scroll_hl_after_id)
+            except tk.TclError:
+                pass
+        self._asm_scroll_hl_after_id = self.root.after(45, self._run_asm_scroll_highlight)
 
-        if text:
-            line_starts = [0]
-            for idx, ch in enumerate(text):
-                if ch == "\n":
-                    line_starts.append(idx + 1)
+    def _run_asm_scroll_highlight(self) -> None:
+        self._asm_scroll_hl_after_id = None
+        if self.root.winfo_exists():
+            start_ln, end_ln, _ = self._visible_line_range(self.asm_text)
+            self._highlight_text_line_range(self.asm_text, start_ln, end_ln, self._asm_syntax_rules())
 
-            def _pos_to_index(pos: int) -> str:
-                ln = bisect.bisect_right(line_starts, pos)
-                col = pos - line_starts[ln - 1]
-                return f"{ln}.{col}"
+    def _schedule_py_scroll_highlight(self) -> None:
+        if not getattr(self, "_in_mainloop", False):
+            return
+        try:
+            total_lines = int(self.py_text.index("end-1c").split(".")[0])
+        except Exception:
+            return
+        if total_lines <= self._LARGE_FILE_LINE_THRESHOLD:
+            return
+        if self._py_scroll_hl_after_id is not None:
+            try:
+                self.root.after_cancel(self._py_scroll_hl_after_id)
+            except tk.TclError:
+                pass
+        self._py_scroll_hl_after_id = self.root.after(45, self._run_py_scroll_highlight)
 
-            if self.file_mode == "c":
-                syntax_rules = (
-                    (C_KEYWORDS_PATTERN, "opcode"),
-                    (C_PREPROC_PATTERN, "directive"),
-                    (ASM_HEX_PATTERN, "number"),
-                    (C_HW_PATTERN, "hardware"),
-                    (STRING_PATTERN, "string"),
-                    (C_COMMENT_PATTERN, "comment"),
-                )
-            elif self.file_mode == "basic":
-                syntax_rules = (
-                    (BASIC_KEYWORDS_PATTERN, "opcode"),
-                    (BASIC_LINENO_PATTERN, "number"),
-                    (BASIC_LABEL_PATTERN, "label"),
-                    (STRING_PATTERN, "string"),
-                    (BASIC_PETSCII_PATTERN, "hardware"),
-                    (BASIC_COMMENT_PATTERN, "comment"),
-                )
-            else:
-                syntax_rules = (
-                    (PY_KEYWORDS_PATTERN, "opcode"),
-                    (PY_INTRINSICS_PATTERN, "directive"),
-                    (ASM_HEX_PATTERN, "number"),
-                    (STRING_PATTERN, "string"),
-                    (PY_COMMENT_PATTERN, "comment"),
-                )
-            for pattern, tag in syntax_rules:
-                spans: list[str] = []
-                for m in pattern.finditer(text):
-                    spans.append(_pos_to_index(m.start()))
-                    spans.append(_pos_to_index(m.end()))
-                if spans:
-                    for i in range(0, len(spans), 2000):
-                        self.py_text.tag_add(tag, *spans[i : i + 2000])
-
-        line_count = max(1, text.count("\n") + 1)
-        if getattr(self, "_last_py_gutter_lines", 0) != line_count:
-            gutter_str = "\n".join(f"{i:4d}" for i in range(1, line_count + 1))
-            self.py_gutter.configure(state="normal")
-            self.py_gutter.delete("1.0", tk.END)
-            self.py_gutter.insert("1.0", gutter_str)
-            self.py_gutter.configure(state="disabled")
-            self._last_py_gutter_lines = line_count
-        self.py_gutter.yview_moveto(self.py_text.yview()[0])
+    def _run_py_scroll_highlight(self) -> None:
+        self._py_scroll_hl_after_id = None
+        if self.root.winfo_exists():
+            start_ln, end_ln, _ = self._visible_line_range(self.py_text)
+            self._highlight_text_line_range(self.py_text, start_ln, end_ln, self._py_syntax_rules())
 
     def _on_asm_scroll(self, *args) -> None:
         self.asm_scroll.set(*args)
         self.asm_gutter.yview_moveto(args[0])
+        self._schedule_asm_scroll_highlight()
 
     def _yview_asm_both(self, *args) -> None:
         self.asm_text.yview(*args)
         self.asm_gutter.yview(*args)
+        self._schedule_asm_scroll_highlight()
 
     def _on_py_scroll(self, *args) -> None:
         self.py_scroll.set(*args)
         self.py_gutter.yview_moveto(args[0])
+        self._schedule_py_scroll_highlight()
 
     def _yview_py_both(self, *args) -> None:
         self.py_text.yview(*args)
         self.py_gutter.yview(*args)
+        self._schedule_py_scroll_highlight()
 
-    def _on_asm_changed(self, _event=None) -> None:
-        self._highlight_asm_editor()
+    def _run_deferred_asm_refresh(self) -> None:
+        self._asm_highlight_after_id = None
+        if not self.root.winfo_exists():
+            return
+        self._highlight_asm_editor(full_labels=True)
+
+    def _run_deferred_py_refresh(self) -> None:
+        self._py_highlight_after_id = None
+        if not self.root.winfo_exists():
+            return
+        self._highlight_py_editor()
+
+    def _on_asm_changed(self, event=None) -> None:
         self._on_asm_cursor_move()
+        keysym = getattr(event, "keysym", "") if event is not None else ""
+        if keysym in self._NAV_KEYSYMS:
+            return
+        # Fast-path: highlight only the 3 lines around the cursor immediately (< 0.5 ms even on 10k-line files!)
+        try:
+            cur_ln = int(self.asm_text.index(tk.INSERT).split(".")[0])
+            total_lines = max(1, int(self.asm_text.index("end-1c").split(".")[0]))
+        except Exception:
+            self._highlight_asm_editor()
+            return
+        self._highlight_text_line_range(
+            self.asm_text,
+            max(1, cur_ln - 1),
+            min(total_lines, cur_ln + 1),
+            self._asm_syntax_rules(),
+        )
+        self._sync_gutter_line_count(self.asm_gutter, self.asm_text, "_last_asm_gutter_lines", total_lines)
+        if getattr(self, "_in_mainloop", False):
+            if self._asm_highlight_after_id is not None:
+                try:
+                    self.root.after_cancel(self._asm_highlight_after_id)
+                except tk.TclError:
+                    pass
+            self._asm_highlight_after_id = self.root.after(240, self._run_deferred_asm_refresh)
+        else:
+            self._update_asm_labels_rail(self.asm_text.get("1.0", "end-1c"))
 
     def _on_asm_cursor_move(self, _event=None) -> None:
         try:
@@ -6014,9 +6140,31 @@ class C64StudioApp:
         except Exception:
             pass
 
-    def _on_py_changed(self, _event=None) -> None:
-        self._highlight_py_editor()
+    def _on_py_changed(self, event=None) -> None:
         self._on_py_cursor_move()
+        keysym = getattr(event, "keysym", "") if event is not None else ""
+        if keysym in self._NAV_KEYSYMS:
+            return
+        try:
+            cur_ln = int(self.py_text.index(tk.INSERT).split(".")[0])
+            total_lines = max(1, int(self.py_text.index("end-1c").split(".")[0]))
+        except Exception:
+            self._highlight_py_editor()
+            return
+        self._highlight_text_line_range(
+            self.py_text,
+            max(1, cur_ln - 1),
+            min(total_lines, cur_ln + 1),
+            self._py_syntax_rules(),
+        )
+        self._sync_gutter_line_count(self.py_gutter, self.py_text, "_last_py_gutter_lines", total_lines)
+        if getattr(self, "_in_mainloop", False):
+            if self._py_highlight_after_id is not None:
+                try:
+                    self.root.after_cancel(self._py_highlight_after_id)
+                except tk.TclError:
+                    pass
+            self._py_highlight_after_id = self.root.after(240, self._run_deferred_py_refresh)
 
     def _on_py_cursor_move(self, _event=None) -> None:
         try:
@@ -6980,7 +7128,8 @@ class C64StudioApp:
         if getattr(self, "_in_mainloop", False) and (self._anim_tick % 10 == 0):
             self._poll_external_cli_activity()
 
-        self.root.after(80, self._tick_animation)
+        next_ms = 80 if (self._progress_tasks or self._agy_busy or self._border_busy) else 250
+        self.root.after(next_ms, self._tick_animation)
 
     def notify(self, message: str, severity: str = "information", title: str = "") -> None:
         """Display status notification in the Studio status bar."""
@@ -7099,21 +7248,13 @@ class C64StudioApp:
 
         btn_row = tk.Frame(inner, bg=card)
         btn_row.pack(fill="x")
-        ok_btn = tk.Button(
+        ok_btn = StudioButton(
             btn_row,
             text="OK",
-            command=_dismiss,
-            bg=btn_bg,
-            fg=btn_fg,
-            activebackground=btn_bg,
-            activeforeground=btn_fg,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
+            bootstyle="primary-pill",
+            height=34,
             padx=28,
-            pady=7,
-            font=(ui_font, 10, "bold"),
-            cursor="hand2",
+            command=_dismiss,
         )
         ok_btn.pack(side="right")
         dlg._ok_button = ok_btn  # type: ignore[attr-defined]
@@ -7673,31 +7814,46 @@ class C64StudioApp:
         self.active_file_tab_id = new_tab.tab_id
         return new_tab
 
-    def _on_py_modified_event(self, _event=None) -> None:
+    def _run_deferred_modified_sync(self) -> None:
+        self._modified_sync_after_id = None
+        if not self.root.winfo_exists() or self._restoring_tab:
+            return
+        self._sync_active_tab_from_widgets()
+        self._update_mode_badge()
+
+    def _handle_editor_modified(self, widget: tk.Text) -> None:
         try:
-            if not self.py_text.edit_modified():
+            if not widget.edit_modified():
                 return
-            self.py_text.edit_modified(False)
+            widget.edit_modified(False)
         except tk.TclError:
             return
         if self._restoring_tab:
             return
-        if self.open_tabs or self.py_text.get("1.0", "end-1c").strip():
+        if not getattr(self, "_in_mainloop", False):
+            if self.open_tabs or widget.get("1.0", "end-1c").strip():
+                self._sync_active_tab_from_widgets()
+                self._update_mode_badge()
+            return
+        # On the first edit of a clean tab, sync immediately so the `*` dirty indicator appears right away;
+        # on subsequent keystrokes while typing, debounce full-buffer tab sync to 280ms so typing stays <1ms!
+        cur_tab = self._get_active_file_tab()
+        if cur_tab is None or not cur_tab.is_dirty:
             self._sync_active_tab_from_widgets()
             self._update_mode_badge()
+            return
+        if self._modified_sync_after_id is not None:
+            try:
+                self.root.after_cancel(self._modified_sync_after_id)
+            except tk.TclError:
+                pass
+        self._modified_sync_after_id = self.root.after(280, self._run_deferred_modified_sync)
+
+    def _on_py_modified_event(self, _event=None) -> None:
+        self._handle_editor_modified(self.py_text)
 
     def _on_asm_modified_event(self, _event=None) -> None:
-        try:
-            if not self.asm_text.edit_modified():
-                return
-            self.asm_text.edit_modified(False)
-        except tk.TclError:
-            return
-        if self._restoring_tab:
-            return
-        if self.open_tabs or self.asm_text.get("1.0", "end-1c").strip():
-            self._sync_active_tab_from_widgets()
-            self._update_mode_badge()
+        self._handle_editor_modified(self.asm_text)
 
     def _render_file_tab_bar(self) -> None:
         """Render the horizontal open-file tab strip (`hero.asm *`, `build.py`, etc.)."""

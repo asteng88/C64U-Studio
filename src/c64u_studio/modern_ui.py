@@ -163,6 +163,139 @@ def pick_modern_code_font() -> str:
     return "DejaVu Sans Mono"
 
 
+class FlatColorButton(tk.Label):
+    """Cross-platform colored flat button backed by ``tk.Label``.
+
+    macOS Aqua ``tk.Button`` ignores ``bg``/``activebackground`` and renders a light native
+    button even in Dark Mode (making white text or C64 color swatches illegible).
+    ``FlatColorButton`` honors exact ``bg``/``fg`` colors across macOS, Windows, and Linux
+    while preserving ``invoke()``, ``state="disabled"``, and ``configure()`` compatibility.
+    """
+
+    def __init__(
+        self,
+        master: tk.Misc,
+        *,
+        command: Optional[Callable[[], Any]] = None,
+        bg: str = "#334155",
+        fg: str = "#F8FAFC",
+        activebackground: Optional[str] = None,
+        activeforeground: Optional[str] = None,
+        disabled_bg: str = "#1E293B",
+        disabled_fg: str = "#64748B",
+        state: str = "normal",
+        cursor: str = "hand2",
+        **kwargs: Any,
+    ) -> None:
+        self._command = command
+        self._normal_bg = bg
+        self._normal_fg = fg
+        self._hover_bg = activebackground or bg
+        self._hover_fg = activeforeground or fg
+        self._disabled_bg = disabled_bg
+        self._disabled_fg = disabled_fg
+        self._enabled_cursor = cursor
+        self._btn_state = "disabled" if str(state).lower() == "disabled" else "normal"
+        self._hovered = False
+        kwargs.setdefault("relief", tk.FLAT)
+        kwargs.setdefault("takefocus", 1 if self._btn_state == "normal" else 0)
+        super().__init__(master, bg=bg, fg=fg, cursor=cursor, **kwargs)
+        self._apply_colors()
+        self.bind("<Enter>", self._on_enter, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+        self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<Return>", self._on_key_activate, add="+")
+        self.bind("<space>", self._on_key_activate, add="+")
+
+    def _apply_colors(self) -> None:
+        if self._btn_state == "disabled":
+            super().configure(bg=self._disabled_bg, fg=self._disabled_fg, cursor="", takefocus=0)
+        elif self._hovered:
+            super().configure(bg=self._hover_bg, fg=self._hover_fg, cursor=self._enabled_cursor, takefocus=1)
+        else:
+            super().configure(bg=self._normal_bg, fg=self._normal_fg, cursor=self._enabled_cursor, takefocus=1)
+
+    def _on_enter(self, _event: Any = None) -> None:
+        self._hovered = True
+        self._apply_colors()
+
+    def _on_leave(self, _event: Any = None) -> None:
+        self._hovered = False
+        self._apply_colors()
+
+    def _on_release(self, event: Any = None) -> None:
+        if self._btn_state != "normal":
+            return
+        if event is not None:
+            w = self.winfo_width()
+            h = self.winfo_height()
+            if w > 0 and h > 0 and not (0 <= event.x <= w and 0 <= event.y <= h):
+                return
+        self.invoke()
+
+    def _on_key_activate(self, _event: Any = None) -> str:
+        if self._btn_state == "normal":
+            self.invoke()
+        return "break"
+
+    def invoke(self) -> Any:
+        if self._btn_state == "normal" and callable(self._command):
+            return self._command()
+        return None
+
+    def configure(self, cnf: Any = None, **kw: Any) -> Any:  # type: ignore[override]
+        if isinstance(cnf, str):
+            return self.cget(cnf)
+        opts: Dict[str, Any] = {}
+        if cnf:
+            opts.update(cnf)
+        opts.update(kw)
+        if not opts:
+            return super().configure()
+        changed = False
+        if "command" in opts:
+            self._command = opts.pop("command")
+        if "bg" in opts:
+            self._normal_bg = str(opts.pop("bg"))
+            changed = True
+        if "background" in opts:
+            self._normal_bg = str(opts.pop("background"))
+            changed = True
+        if "fg" in opts:
+            self._normal_fg = str(opts.pop("fg"))
+            changed = True
+        if "foreground" in opts:
+            self._normal_fg = str(opts.pop("foreground"))
+            changed = True
+        if "activebackground" in opts:
+            self._hover_bg = str(opts.pop("activebackground"))
+            changed = True
+        if "activeforeground" in opts:
+            self._hover_fg = str(opts.pop("activeforeground"))
+            changed = True
+        if "state" in opts:
+            st = str(opts.pop("state")).lower()
+            self._btn_state = "disabled" if st == "disabled" else "normal"
+            if self._btn_state == "disabled":
+                self._hovered = False
+            changed = True
+        if opts:
+            super().configure(**opts)
+        if changed:
+            self._apply_colors()
+        return None
+
+    config = configure
+
+    def cget(self, key: str) -> Any:  # type: ignore[override]
+        if key == "state":
+            return self._btn_state
+        return super().cget(key)
+
+    def __getitem__(self, key: str) -> Any:
+        return self.cget(key)
+
+
 def modern_palette_to_studio_theme(palette: Any) -> Dict[str, object]:
     """Build a Studio theme dict derived from a live ModernTtk ``ThemePalette``."""
     is_dark = getattr(palette, "mode", "dark") == "dark"
