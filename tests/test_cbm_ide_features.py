@@ -309,6 +309,77 @@ def test_asm_advisor_single_fix_tail_call():
     assert "jsr sub" not in updated
 
 
+def test_asm_advisor_blocks_byte_shrinking_autofix_on_fixed_address_and_disasm():
+    """Disassembled PRGs and hardcoded IRQ vector code must NEVER be shrunk by Apply Safe Fixes."""
+    disasm = """// PROGRAM ARCHITECTURE & HARDWARE ANALYSIS -- dodgeball_88
+* = $080e
+loc_0810:
+    lda #$00
+    sta $3fff
+    ldx #$02
+    lda #$00
+    sta $d015
+    lda #$b2
+    sta $fffe
+    lda #$6a
+    sta $ffff
+    jsr sub_100c
+    rts
+    .byte $4c, $ac, $09
+sub_100c:
+    lda #$00
+    cmp #$00
+    bne loc_1015
+loc_1015:
+    rts
+"""
+    rep = analyze_assembly(disasm, include_raster=False)
+    assert rep.fixed_address_warning is not None
+    assert rep.hints[0].rule_id == "FIXED_ADDRESS_LAYOUT"
+    assert rep.auto_fixable_count == 0
+    fixed, count = apply_all_safe_fixes(disasm, rep)
+    assert count == 0
+    assert fixed == disasm
+
+    # Even without a disasm header, hardcoded numeric IRQ vectors ($FFFE/$0314) must disable byte-shrinking fixes
+    hardcoded_irq = """
+* = $0810
+start:
+    lda #$00
+    sta $d020
+    lda #$00
+    sta $d021
+    lda #$3d
+    sta $fffe
+    lda #$09
+    sta $ffff
+    rts
+"""
+    rep2 = analyze_assembly(hardcoded_irq, include_raster=False)
+    assert rep2.fixed_address_warning is not None
+    assert rep2.auto_fixable_count == 0
+
+    # Normal relocatable code: .byte block must act as a barrier so known_imm doesn't leak across it,
+    # and an `lda #$00` refreshing Z/N after `ldx #$05` before `sta/beq` must NOT be removed!
+    reloc = """
+* = $0810
+demo:
+    lda #$00
+    ldx #$05
+    lda #$00
+    sta $20
+    beq done
+    .byte $00, $00
+    lda #$00
+    sta $21
+done:
+    rts
+"""
+    rep3 = analyze_assembly(reloc, include_raster=False)
+    assert rep3.fixed_address_warning is None
+    assert not any(h.rule_id == "REDUNDANT_IMM_LOAD" for h in rep3.hints)
+
+
 # ===========================================================================
 # 4. In-IDE 6502/6510 Step Debugger Engine Tests
 # ===========================================================================

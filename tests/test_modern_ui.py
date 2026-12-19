@@ -498,5 +498,109 @@ def test_settings_modal_c64u_ip_port_password_and_persistence(modern_root, isola
     assert app2.client._headers() == {}
 
 
+@pytest.mark.skipif(not HAS_MODERNTTK, reason="ModernTtk must be installed")
+def test_target_hardware_c64u_default_and_stock_c64_switching(modern_root, isolated_settings, monkeypatch):
+    """Target Hardware defaults to C64 Ultimate, switches cleanly via Settings & header pill, persists, and guides AI."""
+    from c64u_studio.agy_cli import (
+        HARDWARE_TARGET_C64U,
+        HARDWARE_TARGET_STOCK,
+        build_c64_prompt,
+    )
+
+    monkeypatch.delenv("C64U_TARGET_HARDWARE", raising=False)
+    app = C64StudioApp(root=modern_root, skip_boot=True, start_maximized=False)
+    modern_root.update_idletasks()
+
+    # Default is C64 Ultimate
+    assert app.hardware_target == HARDWARE_TARGET_C64U
+    assert app.btn_hw_target.cget("text") == "TARGET: C64U"
+
+    # Prompt includes C64 Ultimate guidance by default
+    p_u64 = build_c64_prompt("Write a starfield", language_mode="asm", hardware_target=app.hardware_target)
+    assert "COMMODORE 64 ULTIMATE" in p_u64
+    assert "REU DMA" in p_u64
+
+    # Switch to Stock C64 via Settings modal and verify persistence
+    app.action_open_settings()
+    modal = app._last_settings_modal
+    assert modal is not None and modal.hw_target_switcher is not None
+    assert modal.hw_target_switcher.get() == "C64 Ultimate"
+    modal.hw_target_switcher.set("Stock C64", notify=True)
+    modal.apply_btn.invoke()
+    modern_root.update_idletasks()
+
+    assert app.hardware_target == HARDWARE_TARGET_STOCK
+    assert app.btn_hw_target.cget("text") == "TARGET: STOCK C64"
+    saved = json.loads(isolated_settings.read_text(encoding="utf-8"))
+    assert saved["hardware_target"] == HARDWARE_TARGET_STOCK
+
+    # Stock C64 AI prompt enforces strict 64 KB / 1 MHz / no REU rules
+    p_stock = build_c64_prompt("Write a starfield", language_mode="asm", hardware_target=app.hardware_target)
+    assert "STRICT STOCK COMMODORE 64" in p_stock
+    assert "Do NOT rely on REU" in p_stock
+
+    # Header pill click toggles back to C64 Ultimate
+    app.btn_hw_target.invoke()
+    modern_root.update_idletasks()
+    assert app.hardware_target == HARDWARE_TARGET_C64U
+    assert app.btn_hw_target.cget("text") == "TARGET: C64U"
+
+    # Fresh Studio instance restores saved Stock C64 target
+    app.set_hardware_target(HARDWARE_TARGET_STOCK, persist=True)
+    monkeypatch.delenv("C64U_TARGET_HARDWARE", raising=False)
+    app2 = C64StudioApp(root=modern_root, skip_boot=True, start_maximized=False)
+    modern_root.update_idletasks()
+    assert app2.hardware_target == HARDWARE_TARGET_STOCK
+    assert app2.btn_hw_target.cget("text") == "TARGET: STOCK C64"
+
+
+@pytest.mark.skipif(not HAS_MODERNTTK, reason="ModernTtk must be installed")
+def test_global_progress_bar_lifecycle_for_long_tasks(modern_root, isolated_settings):
+    """Verify the ModernTtk progress bar appears during builds/long tasks, updates %, handles overlap, and hides cleanly."""
+    app = C64StudioApp(root=modern_root, skip_boot=True, start_maximized=False)
+    modern_root.update_idletasks()
+
+    # Hidden when idle
+    assert app._progress_bar_frame is not None
+    assert app._progress_widget is not None
+    assert not app._progress_bar_frame.winfo_ismapped()
+
+    # Start an indeterminate build task
+    tok1 = app.start_progress("Building DODGEBALL 88...", mode="indeterminate")
+    modern_root.update_idletasks()
+    assert tok1 in app._progress_tasks
+    assert app._progress_bar_frame.winfo_manager() == "pack"
+    assert app._progress_widget.cget("mode") == "indeterminate"
+    assert "Building DODGEBALL 88" in app._progress_label.cget("text")
+
+    # Advance into determinate percentage progress
+    app.update_progress(tok1, message="Game check: 300 frames...", value=80)
+    modern_root.update_idletasks()
+    assert app._progress_widget.cget("mode") == "determinate"
+    assert float(app._progress_widget.cget("value")) == 80.0
+    assert "Game check: 300 frames" in app._progress_label.cget("text")
+    assert "80%" in app._progress_detail_lbl.cget("text")
+
+    # Start an overlapping second task; finishing tok2 keeps tok1 visible
+    tok2 = app.start_progress("Uploading via DMA...", mode="determinate", value=25, bootstyle="success")
+    modern_root.update_idletasks()
+    assert "Uploading via DMA" in app._progress_label.cget("text")
+
+    app.finish_progress(tok2, success=True)
+    modern_root.update_idletasks()
+    assert tok1 in app._progress_tasks
+    assert app._progress_bar_frame.winfo_manager() == "pack"
+    assert "Game check: 300 frames" in app._progress_label.cget("text")
+
+    # Finish final task -> bar stops and hides cleanly
+    app.finish_progress(tok1, success=True)
+    modern_root.update_idletasks()
+    assert not app._progress_tasks
+    assert app._progress_bar_frame.winfo_manager() == ""
+    assert app._progress_widget.cget("mode") == "determinate"
+
+
+
+
 
 

@@ -466,7 +466,7 @@ def sync_monitor_session(
                 bps.extend(extract_breakpoints_from_source(sp.read_text(encoding="utf-8", errors="ignore"), symbols))
             except OSError:
                 pass
-    elif target.is_file() and target.suffix.lower() in (".asm", ".s", ".py", ".c", ".cpp"):
+    elif target.is_file() and target.suffix.lower() in (".asm", ".s", ".bas", ".pbas", ".py", ".c", ".cpp", ".cc", ".cxx", ".h"):
         try:
             bps.extend(extract_breakpoints_from_source(target.read_text(encoding="utf-8", errors="ignore"), symbols))
         except OSError:

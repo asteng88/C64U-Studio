@@ -66,8 +66,8 @@ def test_c64_splash_screen_fade_and_immediate_ide(shared_root):
     app = C64PythonToAsmApp(root=shared_root, skip_boot=False, start_maximized=False)
     shared_root.update_idletasks()
 
-    # IDE loads immediately without any blocking BASIC V2 loading sequence
-    assert app._boot_active is False
+    # IDE loads immediately and initializes startup services cleanly
+    assert app._startup_initialized is True
     assert app.studio_frame.winfo_manager() == "pack"
 
     # Splash overlay appears at exact 8x normal icon size with 2-second hold

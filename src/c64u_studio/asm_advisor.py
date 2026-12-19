@@ -51,6 +51,11 @@ _A_CLOBBER = frozenset({"lda", "adc", "sbc", "and", "ora", "eor", "pla", "txa", 
 _X_CLOBBER = frozenset({"ldx", "inx", "dex", "tax", "tsx", "jsr", "rti", "rts"})
 _Y_CLOBBER = frozenset({"ldy", "iny", "dey", "tay", "jsr", "rti", "rts"})
 _A_SHIFT_ACC = frozenset({"asl", "lsr", "rol", "ror"})
+_ZN_PRESERVING_OPS = frozenset({"sta", "stx", "sty", "nop", "clc", "sec", "sei", "cli", "cld", "sed", "clv", "pha", "php"})
+_ZN_BRANCH_OPS = frozenset({"beq", "bne", "bmi", "bpl"})
+_IRQ_VECTOR_ADDRS = frozenset({0x0314, 0x0315, 0x0318, 0x0319, 0xFFFA, 0xFFFB, 0xFFFE, 0xFFFF})
+_DISASM_LABEL_RE = re.compile(r"^\s*(?:loc|sub)_[0-9a-fA-F]{4}\s*:", re.MULTILINE)
+_RAW_HEX_IMM_RE = re.compile(r"^#(?:\$[0-9a-fA-F]{1,2}|0x[0-9a-fA-F]{1,2}|[0-9]+)$")
 
 
 @dataclass
@@ -115,6 +120,7 @@ class OptimizationReport:
     hints: List[OptimizationHint] = field(default_factory=list)
     instruction_count: int = 0
     estimated_total_cycles: int = 0
+    fixed_address_warning: Optional[str] = None
 
     @property
     def total_cycles_saved(self) -> int:
@@ -257,7 +263,8 @@ def _parse_ops(source_text: str) -> Tuple[List[_ParsedOp], Dict[str, int], Dict[
             break
 
         if not rest or rest.startswith((".", "*", "!", "{", "}")) or rest.lower().startswith("basicupstart"):
-            if rest.startswith(("*", ".pc")):
+            # Any data/origin/directive block breaks straight-line instruction adjacency!
+            if rest:
                 pending_label = True
             continue
 
@@ -283,6 +290,53 @@ def _parse_ops(source_text: str) -> Tuple[List[_ParsedOp], Dict[str, int], Dict[
     return ops, consts, line_labels
 
 
+def _next_uses_zn_flags(ops: Sequence[_ParsedOp], start_idx: int) -> bool:
+    """Return True if a Z/N conditional branch reads flags through flag-preserving ops starting at `start_idx`."""
+    for j in range(start_idx, min(len(ops), start_idx + 8)):
+        o = ops[j]
+        if o.has_label_before:
+            return False
+        if o.op in _ZN_BRANCH_OPS:
+            return True
+        if o.op in _ZN_PRESERVING_OPS:
+            continue
+        return False
+    return False
+
+
+def _detect_fixed_address_layout(
+    source_text: str,
+    ops: Sequence[_ParsedOp],
+    consts: Dict[str, int],
+) -> Optional[str]:
+    """Detect disassembled or fixed-address `.asm` files where deleting bytes shifts hardcoded targets.
+
+    Deleting instructions in a disassembled PRG or a file with hardcoded numeric IRQ/NMI vectors
+    (`lda #$b2 / sta $fffe`) shifts every downstream label & data table backward without updating
+    hardcoded addresses or raw `.byte` jumps, causing immediate `BRK` crashes.
+    """
+    reasons: List[str] = []
+    if "PROGRAM ARCHITECTURE & HARDWARE ANALYSIS" in source_text or "Disassembled Code:" in source_text:
+        reasons.append("decompiled/disassembled PRG layout")
+    elif len(_DISASM_LABEL_RE.findall(source_text)) >= 4:
+        reasons.append("fixed-address disassembly labels (loc_XXXX / sub_XXXX)")
+
+    # Check for hardcoded immediate IRQ/NMI vector stores (e.g. `lda #$3d / sta $fffe` instead of `#<irq`)
+    for i in range(len(ops) - 1):
+        cur, nxt = ops[i], ops[i + 1]
+        if cur.op in ("lda", "ldx", "ldy") and _RAW_HEX_IMM_RE.match(cur.arg.strip()):
+            expected_st = "st" + cur.op[2]
+            if nxt.op == expected_st and not nxt.has_label_before:
+                addr = _parse_int_expr(nxt.arg.split(",")[0].strip(), consts)
+                if addr in _IRQ_VECTOR_ADDRS:
+                    reasons.append(f"hardcoded IRQ/NMI vector write at L{nxt.line_no} ({nxt.op} {nxt.arg})")
+                    break
+
+    if not reasons:
+        return None
+    return "; ".join(reasons)
+
+
 def analyze_assembly(
     source_text: str,
     *,
@@ -296,9 +350,11 @@ def analyze_assembly(
     ops, consts, line_labels = _parse_ops(source_text)
     hints: List[OptimizationHint] = []
     n = len(ops)
+    fixed_addr_reason = _detect_fixed_address_layout(source_text, ops, consts)
 
-    # Track register immediate values within straight-line basic blocks
+    # Track register immediate values & live Z/N owner within straight-line basic blocks
     known_imm: Dict[str, Optional[str]] = {"a": None, "x": None, "y": None}
+    zn_owner: Optional[str] = None
     mem_access_counts: Counter[str] = Counter()
     mem_first_line: Dict[str, int] = {}
 
@@ -307,11 +363,12 @@ def analyze_assembly(
         nxt2 = ops[i + 2] if i + 2 < n else None
         nxt3 = ops[i + 3] if i + 3 < n else None
 
-        # Reset straight-line register knowledge at any branch target label
+        # Reset straight-line register knowledge at any branch target label or directive barrier
         if cur.has_label_before:
             known_imm["a"] = None
             known_imm["x"] = None
             known_imm["y"] = None
+            zn_owner = None
 
         # Track non-I/O absolute RAM accesses for Zero-Page promotion candidates
         if cur.arg and not cur.arg.startswith("#") and not cur.arg.startswith("(") and cur.op not in ("jmp", "jsr") and cur.op not in BRANCH_MNEMONICS:
@@ -384,8 +441,8 @@ def analyze_assembly(
                 or (cur.op == "sty" and nxt.op == "ldy")
             )
             if pair_match and cur.arg.lower() == nxt.arg.lower() and not _is_io_address(cur.arg, consts):
-                # Safe to remove if reload isn't solely there to refresh Z/N before a branch
-                next_branches = nxt2 is not None and nxt2.op in ("beq", "bne", "bmi", "bpl")
+                # Safe to remove only if reload isn't refreshing Z/N for a downstream branch
+                next_branches = _next_uses_zn_flags(ops, i + 2)
                 if not next_branches:
                     is_zp = (_parse_int_expr(cur.arg.split(",")[0], consts) or 0x100) <= 0xFF
                     hints.append(
@@ -413,8 +470,8 @@ def analyze_assembly(
             reg = cur.op[2]
             norm_imm = cur.arg.strip().lower()
             prev_val = known_imm[reg]
-            next_branches = nxt is not None and nxt.op in ("beq", "bne", "bmi", "bpl")
-            if prev_val is not None and prev_val == norm_imm and not cur.label_prefix and not next_branches:
+            needs_zn = _next_uses_zn_flags(ops, i + 1) and (zn_owner != reg)
+            if prev_val is not None and prev_val == norm_imm and not cur.label_prefix and not needs_zn:
                 hints.append(
                     OptimizationHint(
                         rule_id="REDUNDANT_IMM_LOAD",
@@ -435,6 +492,7 @@ def analyze_assembly(
                     )
                 )
             known_imm[reg] = norm_imm
+            zn_owner = reg
         else:
             # Update register knowledge when modified
             if cur.op in _A_CLOBBER or (cur.op in _A_SHIFT_ACC and (not cur.arg or cur.arg.lower() == "a")):
@@ -443,8 +501,19 @@ def analyze_assembly(
                 known_imm["x"] = None
             if cur.op in _Y_CLOBBER:
                 known_imm["y"] = None
-            if cur.op in BRANCH_MNEMONICS or cur.op == "jmp":
-                pass
+            if cur.op in ("jmp", "rts", "rti", "brk"):
+                known_imm["a"] = None
+                known_imm["x"] = None
+                known_imm["y"] = None
+                zn_owner = None
+            elif cur.op in _A_FLAG_SETTERS:
+                zn_owner = "a"
+            elif cur.op in _X_FLAG_SETTERS:
+                zn_owner = "x"
+            elif cur.op in _Y_FLAG_SETTERS:
+                zn_owner = "y"
+            elif cur.op not in _ZN_PRESERVING_OPS and cur.op not in BRANCH_MNEMONICS:
+                zn_owner = None
 
         # Rule 5: LDA op + TAX -> LDX op  /  LDA op + TAY -> LDY op
         if cur.op == "lda" and nxt is not None and not nxt.has_label_before:
@@ -580,27 +649,30 @@ def analyze_assembly(
         if cur.arg and not cur.arg.startswith("#"):
             m_zp4 = re.match(r"^\$00([0-9a-fA-F]{2})(.*)$", cur.arg)
             if m_zp4 and cur.op not in ("jmp", "jsr"):
-                short_arg = f"${m_zp4.group(1)}{m_zp4.group(2)}"
-                new_line = cur.raw_line.replace(f"$00{m_zp4.group(1)}", f"${m_zp4.group(1)}", 1)
-                hints.append(
-                    OptimizationHint(
-                        rule_id="ABS_ZERO_PAGE",
-                        category="speed",
-                        line_start=cur.line_no,
-                        line_end=cur.line_no,
-                        title=f"Use Zero-Page addressing: {cur.op.upper()} {short_arg}",
-                        explanation=(
-                            f"Address $00{m_zp4.group(1)} is in Zero Page ($00-$FF). Writing ${m_zp4.group(1)} "
-                            "ensures 2-byte Zero-Page addressing, saving 1 cycle and 1 byte."
-                        ),
-                        original_code=cur.raw_line.strip(),
-                        suggested_code=f"{cur.op} {short_arg}",
-                        cycles_saved=1,
-                        bytes_saved=1,
-                        auto_fixable=True,
-                        replacement_lines=[new_line],
+                suffix = m_zp4.group(2).strip().lower()
+                # 6502 only supports zp,Y for LDX/STX (not LDA/STA/etc.)
+                if not (suffix.endswith(",y") and cur.op not in ("ldx", "stx")):
+                    short_arg = f"${m_zp4.group(1)}{m_zp4.group(2)}"
+                    new_line = cur.raw_line.replace(f"$00{m_zp4.group(1)}", f"${m_zp4.group(1)}", 1)
+                    hints.append(
+                        OptimizationHint(
+                            rule_id="ABS_ZERO_PAGE",
+                            category="speed",
+                            line_start=cur.line_no,
+                            line_end=cur.line_no,
+                            title=f"Use Zero-Page addressing: {cur.op.upper()} {short_arg}",
+                            explanation=(
+                                f"Address $00{m_zp4.group(1)} is in Zero Page ($00-$FF). Writing ${m_zp4.group(1)} "
+                                "ensures 2-byte Zero-Page addressing, saving 1 cycle and 1 byte."
+                            ),
+                            original_code=cur.raw_line.strip(),
+                            suggested_code=f"{cur.op} {short_arg}",
+                            cycles_saved=1,
+                            bytes_saved=1,
+                            auto_fixable=True,
+                            replacement_lines=[new_line],
+                        )
                     )
-                )
 
         # Rule 9: Up-counting loop INX + CPX #N + BNE loop -> suggest DEX countdown
         if (
@@ -823,13 +895,46 @@ def analyze_assembly(
         except Exception:
             pass
 
+    # Fixed-address / disassembled layout guard: never allow byte-shrinking auto-fixes that shift hardcoded targets!
+    if fixed_addr_reason is not None:
+        for h in hints:
+            if h.auto_fixable and h.bytes_saved > 0:
+                h.auto_fixable = False
+                h.replacement_lines = None
+                h.explanation += (
+                    " [Auto-fix disabled: this file uses fixed/hardcoded addresses — shrinking bytes would "
+                    "shift downstream IRQ vectors, raw .byte blocks, or data tables and cause a BRK crash.]"
+                )
+        hints.insert(
+            0,
+            OptimizationHint(
+                rule_id="FIXED_ADDRESS_LAYOUT",
+                category="warning",
+                line_start=1,
+                line_end=1,
+                title="Fixed-address / disassembled code — byte-shrinking auto-fixes disabled",
+                explanation=(
+                    f"Detected {fixed_addr_reason}. Removing instructions shifts every downstream address "
+                    "backward, breaking hardcoded IRQ vectors ($FFFE/$FFFF / $0314), absolute data tables, "
+                    "and raw .byte machine-code blocks. Replace hardcoded addresses with symbolic labels "
+                    "(`#<irq` / `#>irq`) or `* = $XXXX` origin anchors before shrinking code."
+                ),
+                original_code=f"Detected: {fixed_addr_reason}",
+                suggested_code="Use symbolic labels (#<irq / #>irq) or * = $XXXX section anchors before shrinking code.",
+                cycles_saved=0,
+                bytes_saved=0,
+                auto_fixable=False,
+            ),
+        )
+
     # Sort hints by line number, then highest savings first
-    hints.sort(key=lambda h: (h.line_start, -(h.cycles_saved + h.bytes_saved), h.rule_id))
+    hints.sort(key=lambda h: (0 if h.rule_id == "FIXED_ADDRESS_LAYOUT" else 1, h.line_start, -(h.cycles_saved + h.bytes_saved), h.rule_id))
     total_cycles = sum(o.cycles for o in ops)
     return OptimizationReport(
         hints=hints,
         instruction_count=len(ops),
         estimated_total_cycles=total_cycles,
+        fixed_address_warning=fixed_addr_reason,
     )
 
 

@@ -591,10 +591,12 @@ def main() -> None:
         shot = prg.with_name(f"{prg.stem}_f{args.shot - 1}.png")
         if ok and shot.is_file():
             print(f"wrote {_rel_display(shot, here)}")
-    if args.check or args.check_1mhz or getattr(m, "CHECK_1MHZ", False):
+    stock_target_env = os.environ.get("C64U_TARGET_HARDWARE", "").strip().lower() == "stock_c64"
+    enforce_1mhz = bool(args.check_1mhz or getattr(m, "CHECK_1MHZ", False) or stock_target_env)
+    if args.check or enforce_1mhz:
         check_frames = args.check if args.check else 300
         cmd = [str(prg), "--frames", str(check_frames)]
-        if args.check_1mhz or getattr(m, "CHECK_1MHZ", False):
+        if enforce_1mhz:
             cmd.append("--check-1mhz")
         check_input = getattr(m, "CHECK_INPUT", None)
         if check_input:

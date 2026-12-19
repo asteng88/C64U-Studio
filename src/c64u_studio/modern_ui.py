@@ -1580,6 +1580,8 @@ class StudioSettingsModal:
         self.c64u_password_entry: Any = None
         self.c64u_test_btn: Any = None
         self.c64u_test_status_lbl: Any = None
+        self.hw_target_switcher: Any = None
+        self.hw_target_hint_lbl: Any = None
         self.agy_mode_switcher: Any = None
         self.chk_auto_apply: Any = None
         self.chk_live_sync: Any = None
@@ -1589,6 +1591,12 @@ class StudioSettingsModal:
 
     def show_tk(self, parent: Any) -> tk.Toplevel:
         import threading
+        from .agy_cli import (
+            DEFAULT_HARDWARE_TARGET,
+            HARDWARE_TARGET_C64U,
+            HARDWARE_TARGET_STOCK,
+            normalize_hardware_target,
+        )
         from .client import C64UClient, check_firmware_version
 
         dlg = tk.Toplevel(parent.root)
@@ -1706,14 +1714,60 @@ class StudioSettingsModal:
             font_size_delta=3,
         ).pack(side=tk.LEFT)
 
-        # Card 1: C64 Ultimate Hardware Connection (IP, Port, Password & Live Test)
+        # Card 1: Target Hardware & C64 Ultimate Connection (Target, IP, Port, Password & Live Test)
         card_hw = mtk.Card(
             root_frame,
-            title="C64 Ultimate Hardware Connection",
+            title="Target Hardware & C64U Connection",
             padding=10,
         )
         card_hw_ref = card_hw
         card_hw.pack(fill=tk.X, pady=(0, 8))
+
+        cur_hw_target = normalize_hardware_target(getattr(parent, "hardware_target", DEFAULT_HARDWARE_TARGET))
+        self._selected_hw_target = cur_hw_target
+        hw_disp_default = "Stock C64" if cur_hw_target == HARDWARE_TARGET_STOCK else "C64 Ultimate"
+
+        def _hw_hint_text(target_key: str) -> str:
+            if target_key == HARDWARE_TARGET_STOCK:
+                return "Strict stock C64: 64 KB RAM, 1 MHz 6510, single SID, auto 1 MHz build checks."
+            return "Default — C64 Ultimate / U64 (REU DMA, Turbo, Dual-SID, @c64u .cfg, network DMA)."
+
+        row_target = mtk.Frame(card_hw.body, surface_role="surface")
+        row_target.pack(fill=tk.X, pady=(0, 4))
+        mtk.Label(row_target, text="Target Machine", surface_role="surface", bold=True).pack(
+            side=tk.LEFT, padx=(0, 10)
+        )
+
+        def _on_hw_target_pick(val: str) -> None:
+            key = HARDWARE_TARGET_STOCK if val == "Stock C64" else HARDWARE_TARGET_C64U
+            self._selected_hw_target = key
+            if self.hw_target_hint_lbl is not None:
+                try:
+                    self.hw_target_hint_lbl.configure(text=_hw_hint_text(key))
+                except tk.TclError:
+                    pass
+
+        self.hw_target_switcher = StudioSegmentedButton(
+            row_target,
+            values=["C64 Ultimate", "Stock C64"],
+            default=hw_disp_default,
+            pill=True,
+            bootstyle="primary",
+            height=30,
+            command=_on_hw_target_pick,
+        )
+        self.hw_target_switcher.pack(side=tk.RIGHT)
+
+        self.hw_target_hint_lbl = mtk.Label(
+            card_hw.body,
+            text=_hw_hint_text(cur_hw_target),
+            surface_role="surface",
+            muted=True,
+            anchor="w",
+            justify="left",
+            wraplength=600,
+        )
+        self.hw_target_hint_lbl.pack(fill=tk.X, pady=(0, 8))
 
         row_host = mtk.Frame(card_hw.body, surface_role="surface")
         row_host.pack(fill=tk.X, pady=(0, 6))
@@ -1902,10 +1956,13 @@ class StudioSettingsModal:
             chosen_host, chosen_port, chosen_pw = _parse_c64u_inputs()
             chosen_theme = normalize_modern_theme(self._theme_var.get())
             chosen_agy_mode = self._selected_agy_mode
+            chosen_hw_target = self._selected_hw_target
             if hasattr(parent, "agy_mode_var"):
                 parent.agy_mode_var.set(chosen_agy_mode)
             if dlg.winfo_exists():
                 dlg.destroy()
+            if hasattr(parent, "set_hardware_target"):
+                parent.set_hardware_target(chosen_hw_target, persist=True)
             if hasattr(parent, "set_c64u_connection"):
                 parent.set_c64u_connection(chosen_host, chosen_port, chosen_pw, persist=True, check_now=True)
             parent.set_modern_theme(chosen_theme, persist=True)

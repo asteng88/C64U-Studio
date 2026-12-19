@@ -643,8 +643,11 @@ def select_release_asset(
             lambda l: _not_installer(l) and "linux" in l and l.endswith((".tar.gz", ".tgz", ".zip")),
         )
     else:  # macos
+        arch_tok = plat.arch.lower()
         preds = (
-            lambda l: _is_studio(l) and _not_installer(l) and any(k in l for k in ("mac", "darwin", "osx")) and l.endswith((".zip", ".tar.gz", ".tgz", ".dmg")),
+            lambda l: _is_studio(l) and _not_installer(l) and any(k in l for k in ("mac", "darwin", "osx")) and arch_tok in l and l.endswith((".zip", ".tar.gz", ".tgz")),
+            lambda l: _is_studio(l) and _not_installer(l) and any(k in l for k in ("mac", "darwin", "osx")) and l.endswith((".zip", ".tar.gz", ".tgz")),
+            lambda l: _is_studio(l) and _not_installer(l) and any(k in l for k in ("mac", "darwin", "osx")) and l.endswith(".dmg"),
             lambda l: _not_installer(l) and any(k in l for k in ("mac", "darwin", "osx")) and l.endswith((".zip", ".tar.gz", ".tgz", ".dmg")),
         )
 
@@ -766,7 +769,10 @@ def extract_archive_flattened(
         with zipfile.ZipFile(archive_path, "r") as zf:
             names = [n for n in zf.namelist() if n and not n.startswith("__MACOSX")]
             top_dirs = {n.split("/", 1)[0] for n in names if "/" in n}
+            # Preserve macOS `.app` bundle root folders (never flatten `C64U-Studio.app/` into `Contents/`)
             top_dir = next(iter(top_dirs)) if len(top_dirs) == 1 else ""
+            if top_dir.lower().endswith(".app"):
+                top_dir = ""
             strip = f"{top_dir}/" if top_dir else ""
             infos = zf.infolist()
             total = max(len(infos), 1)
@@ -785,10 +791,25 @@ def extract_archive_flattened(
                 if not rel or rel.startswith("/") or ".." in Path(rel).parts:
                     continue
                 dest = target_dir / rel
+                unix_mode = info.external_attr >> 16
                 if info.is_dir():
                     ensure_directory(dest, ctx)
+                elif stat.S_ISLNK(unix_mode) and os.name != "nt":
+                    link_target = zf.read(info.filename).decode("utf-8", errors="replace").strip()
+                    if not link_target or link_target.startswith("/"):
+                        continue
+                    try:
+                        resolved_target = (dest.parent / link_target).resolve()
+                        resolved_root = target_dir.resolve()
+                        if resolved_root == resolved_target or resolved_root in resolved_target.parents:
+                            ensure_directory(dest.parent, ctx)
+                            if dest.exists() or dest.is_symlink():
+                                _force_remove_path(dest)
+                            dest.symlink_to(link_target)
+                    except OSError:
+                        pass
                 else:
-                    mode = (info.external_attr >> 16) & 0o777
+                    mode = unix_mode & 0o777
                     safe_write_bytes(dest, zf.read(info.filename), mode=mode, ctx=ctx)
     elif low.endswith((".tar.gz", ".tgz")):
         with tarfile.open(archive_path, "r:*") as tf:

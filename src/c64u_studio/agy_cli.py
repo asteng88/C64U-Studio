@@ -74,6 +74,45 @@ DEFAULT_CLAUDE_MODELS: List[Tuple[str, str]] = [
 
 AGY_EFFORT_LEVELS: Tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
+HARDWARE_TARGET_C64U = "c64u"
+HARDWARE_TARGET_STOCK = "stock_c64"
+DEFAULT_HARDWARE_TARGET = HARDWARE_TARGET_C64U
+HARDWARE_TARGETS: Tuple[Tuple[str, str], ...] = (
+    (HARDWARE_TARGET_C64U, "C64 Ultimate"),
+    (HARDWARE_TARGET_STOCK, "Stock C64"),
+)
+
+
+def normalize_hardware_target(value: Optional[str]) -> str:
+    """Normalize hardware target selector to ``'c64u'`` (default) or ``'stock_c64'``."""
+    v = (value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if v in {"stock", "stock_c64", "c64", "c64_stock", "original", "1mhz", "stock_1mhz"}:
+        return HARDWARE_TARGET_STOCK
+    return HARDWARE_TARGET_C64U
+
+
+def hardware_target_label(target: Optional[str]) -> str:
+    """Human-readable label for the selected hardware target."""
+    return "Stock C64 (64KB / 1 MHz)" if normalize_hardware_target(target) == HARDWARE_TARGET_STOCK else "C64 Ultimate"
+
+
+def hardware_target_ai_guidance(target: Optional[str]) -> str:
+    """Return hardware-specific engineering constraints injected into AI prompts."""
+    if normalize_hardware_target(target) == HARDWARE_TARGET_STOCK:
+        return (
+            "Hardware Target Mode: STRICT STOCK COMMODORE 64 (64 KB RAM, 0.985 MHz PAL / 1.023 MHz NTSC MOS 6510, "
+            "single MOS 6581/8580 SID at $D400, standard VIC-II, standard KERNAL/BASIC).\n"
+            "- Do NOT rely on REU ($DF00-$DF0A), Ultimate Turbo CPU speed registers, Dual/Multi-SID ($D420/$DE00), "
+            "or C64U-only I/O extensions.\n"
+            "- Keep all code, sprites, music, and raster IRQs strictly within stock 1 MHz cycle budgets and 64 KB RAM."
+        )
+    return (
+        "Hardware Target Mode: COMMODORE 64 ULTIMATE (C64U / Ultimate 64 — Default).\n"
+        "- Full MOS 6510 / VIC-II / SID compatibility PLUS optional C64U enhancements when useful: "
+        "REU DMA ($DF00-$DF0A), Turbo CPU speed, Dual/Multi-SID, high-speed DMA loading, and `@c64u` per-title `.cfg` metadata.\n"
+        "- Lock game pacing to VIC-II raster sync ($D012) so gameplay speed stays consistent across 1 MHz and Turbo modes."
+    )
+
 _EFFORT_ORDER_LONGEST: Tuple[str, ...] = ("xhigh", "medium", "high", "max", "low")
 _EFFORT_ID_RE = re.compile(
     r"(?:^|[-_.\s/])(xhigh|medium|high|max|low)(?:$|[-_.\s/)])",
@@ -280,10 +319,12 @@ _SKIPPED_FENCE_TAGS = {
 
 
 def classify_code_block(lang_tag: str, code: str, preferred_mode: str = "asm") -> str:
-    """Map a markdown code fence tag or code heuristics to 'asm', 'c', 'py', or 'def'."""
+    """Map a markdown code fence tag or code heuristics to 'asm', 'basic', 'c', 'py', or 'def'."""
     tag = (lang_tag or "").strip().lower()
     if tag in {"asm", "s", "6502", "6510", "kickass", "kickassembler", "acme", "ca65"}:
         return "asm"
+    if tag in {"bas", "pbas", "basic", "cbmbasic", "c64basic"}:
+        return "basic"
     if tag in {"c", "cpp", "c++", "cc", "cxx", "h", "hpp", "oscar64", "cc65"}:
         return "c"
     if tag in {"py", "python", "python3"}:
@@ -292,6 +333,8 @@ def classify_code_block(lang_tag: str, code: str, preferred_mode: str = "asm") -
     # Content-based fallback when fence has no language tag
     if "#include" in code or "int main(" in code or "void main(" in code:
         return "c"
+    if re.search(r"^\s*\d+\s+(REM|PRINT|POKE|GOTO|GOSUB|FOR|IF|DIM|DATA|SYS)\b", code, re.IGNORECASE | re.MULTILINE):
+        return "basic"
     if "BasicUpstart2" in code or re.search(
         r"^\s*(lda|sta|ldx|ldy|jsr|jmp|sei)\b", code, re.IGNORECASE | re.MULTILINE
     ):
@@ -560,6 +603,7 @@ def build_c64_prompt(
     open_buffers: Optional[Sequence[Tuple[str, str, Optional[Path], str]]] = None,
     scoped_dir: Optional[Path] = None,
     restrict_to_ide_scope: bool = True,
+    hardware_target: str = DEFAULT_HARDWARE_TARGET,
 ) -> str:
     """
     Wrap the user's prompt with concise C64 Studio target guidance and strict IDE-only
@@ -570,7 +614,16 @@ def build_c64_prompt(
     if stripped.startswith("/") or stripped.startswith("!"):
         return stripped
 
-    if language_mode == "c":
+    hw_norm = normalize_hardware_target(hardware_target)
+    hw_guidance = hardware_target_ai_guidance(hw_norm)
+
+    if language_mode == "basic":
+        lang_guidance = (
+            "Target Platform: Commodore BASIC V2 / pBASIC (.bas / .pbas) compiled to $0801 PRG.\n"
+            "Return complete, runnable BASIC V2 (numbered lines) or pBASIC (label-based) inside a single ```basic fenced block."
+        )
+        fence_tag = "basic"
+    elif language_mode == "c":
         lang_guidance = (
             "Target Platform: Commodore 64 (MOS 6510 / VIC-II $D000 / SID $D400) in C (Oscar64 / CC65).\n"
             "Return complete, compilable C source code inside a single ```c fenced block.\n"
@@ -626,7 +679,8 @@ def build_c64_prompt(
         scope_lines.append("- Allowed Disk Scope: NONE (unsaved/isolated IDE buffer — return code directly in your reply).")
 
     parts = [
-        f"[C64U Studio IDE Context — Active Language: {language_mode.upper()}]",
+        f"[C64U Studio IDE Context — Active Language: {language_mode.upper()} | Hardware: {hardware_target_label(hw_norm)}]",
+        hw_guidance,
         lang_guidance,
         ide_fast_path,
     ]
@@ -1263,6 +1317,7 @@ class AgyCliConnector:
         raw_prompt: bool = False,
         restrict_to_ide_scope: bool = False,
         isolate_sandbox: bool = False,
+        hardware_target: str = DEFAULT_HARDWARE_TARGET,
     ) -> AgyPromptResult:
         """
         Execute a prompt via `agy` or `claude` (`--output-format stream-json -p`) in the
@@ -1319,6 +1374,7 @@ class AgyCliConnector:
                 open_buffers=open_buffers,
                 scoped_dir=scoped_cwd,
                 restrict_to_ide_scope=True,
+                hardware_target=hardware_target,
             )
         )
 
@@ -1653,7 +1709,7 @@ class AgyCliConnector:
             # without repeating a fenced markdown block in chat, extract code from the written file.
             if not blocks and (touched_files or sandbox_written_files):
                 for tf in reversed(touched_files + sandbox_written_files):
-                    if tf.is_file() and tf.suffix.lower() in {".asm", ".s", ".c", ".cpp", ".cc", ".cxx", ".py"}:
+                    if tf.is_file() and tf.suffix.lower() in {".asm", ".s", ".bas", ".pbas", ".c", ".cpp", ".cc", ".cxx", ".h", ".py"}:
                         try:
                             file_code = tf.read_text(encoding="utf-8")
                             if file_code.strip():

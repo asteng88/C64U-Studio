@@ -609,7 +609,7 @@ class DeploymentValidator:
 
         bp_objs = []
         resolved_source = Path(source_path).resolve() if source_path else None
-        if resolved_source and resolved_source.is_file() and resolved_source.suffix.lower() in (".asm", ".s", ".py", ".c", ".cpp"):
+        if resolved_source and resolved_source.is_file() and resolved_source.suffix.lower() in (".asm", ".s", ".bas", ".pbas", ".py", ".c", ".cpp", ".cc", ".cxx", ".h"):
             try:
                 bp_objs.extend(
                     extract_breakpoints_from_source(
@@ -632,7 +632,7 @@ class DeploymentValidator:
         report.monitor_sync_commands = sync_cmds
 
         # Run Per-Scanline Cycle Budget & Bad-Line Profiler when source is available
-        if resolved_source and resolved_source.is_file() and resolved_source.suffix.lower() in (".asm", ".s", ".py", ".c", ".cpp"):
+        if resolved_source and resolved_source.is_file() and resolved_source.suffix.lower() in (".asm", ".s", ".bas", ".pbas", ".py", ".c", ".cpp", ".cc", ".cxx", ".h"):
             try:
                 yscroll = 3
                 active_sprites = 0

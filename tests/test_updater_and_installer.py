@@ -719,3 +719,58 @@ def test_studio_completion_popup_on_save_build_and_ai_finish(
     app.action_send_agy_prompt(prompt_override="Explain line 10")
     assert app._last_completion_popup is not None
     assert app._last_completion_popup[0] == "AI Finished"
+
+
+def test_macos_app_bundle_env_installer_and_ci_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify macOS .app bundle root resolution, non-flattening .app zip extraction, asset selection, and 3-OS CI workflow."""
+    import sys as _sys
+    import zipfile as _zf
+    from c64u_studio import env as c64_env
+
+    # 1. Frozen macOS .app bundle resolves Contents/Resources for tools & KickAss.jar
+    app_bundle = tmp_path / "C64U-Studio.app"
+    exe_path = app_bundle / "Contents" / "MacOS" / "C64U-Studio"
+    res_tools = app_bundle / "Contents" / "Resources" / "tools" / "kickassembler"
+    exe_path.parent.mkdir(parents=True)
+    res_tools.mkdir(parents=True)
+    exe_path.write_bytes(b"MACHO")
+    jar_path = res_tools / "KickAss.jar"
+    jar_path.write_bytes(b"PK\x03\x04")
+
+    monkeypatch.setattr(_sys, "frozen", True, raising=False)
+    monkeypatch.setattr(_sys, "platform", "darwin")
+    monkeypatch.setattr(_sys, "executable", str(exe_path))
+    monkeypatch.delenv("KICKASS_JAR", raising=False)
+
+    assert c64_env.get_app_root().resolve() == (app_bundle / "Contents" / "Resources").resolve()
+    assert c64_env.find_default_kickass_jar() == jar_path.resolve()
+
+    # 2. select_release_asset prefers arch-matched macOS .zip over .dmg
+    mac_arm = installer.PlatformInfo(os_name="macos", arch="arm64", distro_id="macos", pkg_manager="brew")
+    assets = [
+        {"name": "C64U-Studio-v0.3.4-macos-arm64.dmg", "browser_download_url": "https://example.com/a.dmg", "size": 100},
+        {"name": "C64U-Studio-v0.3.4-macos-x64.zip", "browser_download_url": "https://example.com/x64.zip", "size": 100},
+        {"name": "C64U-Studio-v0.3.4-macos-arm64.zip", "browser_download_url": "https://example.com/arm64.zip", "size": 100},
+        {"name": "C64U-Studio-Installer-v0.3.4-macos-arm64.zip", "browser_download_url": "https://example.com/inst.zip", "size": 50},
+    ]
+    picked_name, picked_url, _, _ = installer.select_release_asset(assets, mac_arm)
+    assert picked_name == "C64U-Studio-v0.3.4-macos-arm64.zip"
+    assert picked_url == "https://example.com/arm64.zip"
+
+    # 3. extract_archive_flattened preserves `C64U-Studio.app/` instead of stripping the `.app` root!
+    mac_zip = tmp_path / "C64U-Studio-v0.3.4-macos-arm64.zip"
+    with _zf.ZipFile(mac_zip, "w") as zf:
+        zf.writestr("C64U-Studio.app/Contents/Info.plist", "<plist/>")
+        zf.writestr("C64U-Studio.app/Contents/MacOS/C64U-Studio", b"BIN")
+    out_dir = tmp_path / "mac_install"
+    installer.extract_archive_flattened(mac_zip, out_dir, ctx=installer.InstallContext(overwrite_mode="overwrite_all"))
+    assert (out_dir / "C64U-Studio.app" / "Contents" / "Info.plist").is_file()
+    assert not (out_dir / "Contents").exists()
+
+    # 4. Verify 3-OS GitHub Actions workflow exists and covers Windows, Linux, and macOS
+    wf_path = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml"
+    assert wf_path.is_file()
+    wf_txt = wf_path.read_text(encoding="utf-8")
+    for required in ("windows-latest", "ubuntu-latest", "macos-latest", "build_exe.py", "--package-release", "SHA256SUMS.txt"):
+        assert required in wf_txt
+

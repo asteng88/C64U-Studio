@@ -18,10 +18,30 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _frozen_app_roots() -> list[Path]:
+    """Return candidate application roots for a frozen executable (including macOS .app bundle paths)."""
+    exe_dir = Path(sys.executable).resolve().parent
+    roots: list[Path] = []
+    if sys.platform == "darwin" and exe_dir.name == "MacOS" and exe_dir.parent.name == "Contents":
+        resources_dir = exe_dir.parent / "Resources"
+        bundle_parent = exe_dir.parent.parent.parent
+        # Prefer bundle parent if user installed tools beside C64U-Studio.app, and always check Contents/Resources
+        for cand in (resources_dir, bundle_parent, exe_dir):
+            if cand not in roots:
+                roots.append(cand)
+        return roots
+    roots.append(exe_dir)
+    return roots
+
+
 def get_app_root() -> Path:
-    """Return the application root directory (exe folder when frozen, else repo root)."""
+    """Return the application root directory (bundle/exe folder when frozen, else repo root)."""
     if is_frozen():
-        return Path(sys.executable).resolve().parent
+        roots = _frozen_app_roots()
+        for cand in roots:
+            if (cand / "tools").is_dir() or (cand / "USER_MANUAL.md").is_file():
+                return cand
+        return roots[0]
     return Path(__file__).resolve().parent.parent.parent
 
 
@@ -61,14 +81,34 @@ def save_studio_settings(updates: Dict[str, Any], settings_path: Optional[Path] 
 def find_project_root(start: Optional[Path] = None) -> Path:
     """Find repository or application root by walking up towards pyproject.toml, .git, or tools/."""
     if is_frozen() and start is None:
-        return Path(sys.executable).resolve().parent
+        return get_app_root()
     curr = (start or Path.cwd()).resolve()
     for parent in [curr] + list(curr.parents):
         if (parent / "pyproject.toml").exists() or (parent / ".git").exists():
             return parent
     if is_frozen():
-        return Path(sys.executable).resolve().parent
+        return get_app_root()
     return curr
+
+
+def _search_roots() -> list[Path]:
+    """Ordered, deduplicated list of root folders to search for .env and local toolchains."""
+    candidates: list[Path] = []
+    if is_frozen():
+        candidates.extend(_frozen_app_roots())
+    candidates.extend([get_app_root(), find_project_root(), find_project_root(Path(__file__)), Path.cwd()])
+    out: list[Path] = []
+    seen: set[str] = set()
+    for r in candidates:
+        try:
+            res = r.resolve()
+        except OSError:
+            res = r
+        k = str(res).lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(res)
+    return out
 
 
 def load_env(env_path: Optional[Path] = None) -> Dict[str, str]:
@@ -77,8 +117,7 @@ def load_env(env_path: Optional[Path] = None) -> Dict[str, str]:
     Returns the dictionary of loaded key-value pairs.
     """
     if env_path is None:
-        roots = [get_app_root(), find_project_root(), Path.cwd()]
-        for root in roots:
+        for root in _search_roots():
             candidate = root / ".env"
             if candidate.exists():
                 env_path = candidate
@@ -121,8 +160,7 @@ def find_default_kickass_jar() -> Optional[Path]:
         return Path(env_jar).resolve()
 
     # 2. Application / project tools directory
-    roots = [get_app_root(), find_project_root(), find_project_root(Path(__file__)), Path.cwd()]
-    for root in roots:
+    for root in _search_roots():
         candidate = root / "tools" / "kickassembler" / "KickAss.jar"
         if candidate.is_file():
             return candidate.resolve()
@@ -140,7 +178,7 @@ def find_default_java_bin() -> Optional[str]:
         return str(Path(env_java).resolve())
 
     exe_name = "java.exe" if os.name == "nt" else "java"
-    for root in (get_app_root(), find_project_root(), Path.cwd()):
+    for root in _search_roots():
         for rel in (
             Path("tools") / "java" / "bin" / exe_name,
             Path("tools") / "jre" / "bin" / exe_name,
@@ -165,7 +203,7 @@ def find_default_oscar64_bin() -> Optional[str]:
         return str(Path(env_osc).resolve())
 
     exe_name = "oscar64.exe" if os.name == "nt" else "oscar64"
-    for root in (get_app_root(), find_project_root(), Path.cwd()):
+    for root in _search_roots():
         for rel in (
             Path("tools") / "oscar64" / "bin" / exe_name,
             Path("tools") / "oscar64" / exe_name,

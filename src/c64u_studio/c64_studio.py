@@ -41,6 +41,9 @@ from .agy_cli import (
     AI_PROVIDERS,
     DEFAULT_AGY_MODELS,
     DEFAULT_CLAUDE_MODELS,
+    DEFAULT_HARDWARE_TARGET,
+    HARDWARE_TARGET_C64U,
+    HARDWARE_TARGET_STOCK,
     INSTALL_CMD_UNIX,
     INSTALL_CMD_WINDOWS_PS1,
     AgyCliConnector,
@@ -50,10 +53,12 @@ from .agy_cli import (
     available_efforts_for_model,
     default_models_for_provider,
     extract_streaming_code_preview,
+    hardware_target_label,
     infer_effort_from_model,
     infer_prompt_language,
     install_commands_for_provider,
     match_model_for_effort,
+    normalize_hardware_target,
     normalize_provider,
     provider_display_name,
     provider_short_tag,
@@ -383,7 +388,12 @@ class FilteredDirectoryTree:
             ".idea",
             ".vscode",
         }
-        supported = {".py", ".asm", ".s", ".bas", ".pbas", ".sid", ".prg", ".tap", ".d64", ".c", ".cpp", ".cc", ".cxx", ".h", ".sym", ".bin"}
+        supported = {
+            ".py", ".asm", ".s", ".bas", ".pbas", ".sid",
+            ".prg", ".tap", ".d64", ".crt", ".bin",
+            ".kla", ".koa", ".koala", ".art", ".hires",
+            ".c", ".cpp", ".cc", ".cxx", ".h", ".sym", ".vs", ".lbl", ".cfg",
+        }
         filtered: list[Path] = []
         for p in paths:
             if p.name in ignored or p.name.startswith("."):
@@ -1534,7 +1544,7 @@ class AgySetupModal:
 
 
 class OpenFileModal:
-    """Retro C64 Project File Browser Modal supporting C, Python, 6502 ASM, SID, and Disk/Tape media."""
+    """C64 Project File Browser Modal supporting BASIC, C, Python, 6502 ASM, SID, and Disk/Tape media."""
 
     TYPE_FILTERS: dict[str, Optional[set[str]]] = {
         "all": None,
@@ -1544,7 +1554,8 @@ class OpenFileModal:
         "c": {".c", ".cpp", ".cc", ".cxx", ".h"},
         "py": {".py"},
         "sid": {".sid"},
-        "media": {".prg", ".tap", ".d64", ".bin"},
+        "bitmap": {".kla", ".koa", ".koala", ".art", ".hires"},
+        "media": {".prg", ".tap", ".d64", ".crt", ".bin"},
     }
 
     def __init__(self, initial_path: Optional[Path] = None, initial_filter: str = "all"):
@@ -1560,50 +1571,41 @@ class OpenFileModal:
         self.dlg = dlg
         ms.configure_window(
             dlg,
-            title="Open Project File — C, Python, 6502 ASM, SID & Media"
-            if ms.is_modern
-            else 'LOAD "$",8 // C64U STUDIO FILE LOADER (C, PY, ASM, SID)',
-            geometry="940x610" if ms.is_modern else "920x590",
+            title="Open Project File — BASIC, C, Python, 6502 ASM, SID & Media",
+            geometry="960x610",
         )
 
         ms.header(
             dlg,
             modern_title="Open File in IDE",
-            retro_title="[ LOAD FILE INTO IDE CODE WINDOW — C / PY / ASM / SID ]",
-            badge="C / PY / ASM / SID",
+            badge="BAS / PBAS / C / PY / ASM / SID",
             badge_style="primary-subtle",
-            retro_fg_key="accent",
-            retro_size=10,
         )
 
-        pad_x = 18 if ms.is_modern else 14
+        pad_x = 18
         jump_bar = ms.frame(dlg, surface="bg")
-        jump_bar.pack(fill=tk.X, padx=pad_x, pady=(0, 6 if ms.is_modern else 3))
+        jump_bar.pack(fill=tk.X, padx=pad_x, pady=(0, 6))
 
-        filter_outer, filter_bar = ms.card(dlg, padding=8, retro_pad=(8, 4))
-        filter_outer.pack(fill=tk.X, padx=pad_x, pady=(0, 6 if ms.is_modern else 3))
+        filter_outer, filter_bar = ms.card(dlg, padding=8)
+        filter_outer.pack(fill=tk.X, padx=pad_x, pady=(0, 6))
 
         filter_row = ms.frame(filter_bar, surface="surface")
         filter_row.pack(fill=tk.X)
 
         ms.label(
             filter_row,
-            "File Type:" if ms.is_modern else "FILE TYPE:",
+            "File Type:",
             surface="surface",
             bold=True,
-            retro_fg_key="accent_bright",
-            retro_size=8,
         ).pack(side=tk.LEFT, padx=(0, 8))
 
         entries_map: list[Path] = []
 
         lbl_dir = ms.label(
             dlg,
-            f"Directory: {self.current_root}" if ms.is_modern else f"DIR: {self.current_root}",
+            f"Directory: {self.current_root}",
             surface="bg",
-            muted=ms.is_modern,
-            retro_fg_key="accent_bright",
-            retro_size=8,
+            muted=True,
             anchor="w",
         )
         lbl_dir.pack(fill=tk.X, padx=pad_x, pady=(2, 4))
@@ -1621,16 +1623,12 @@ class OpenFileModal:
 
         lbl_preview = ms.label(
             dlg,
-            "Choose a .c, .py, .asm, or .sid file to load into the editor."
-            if ms.is_modern
-            else "CHOOSE A .C, .PY, .ASM, OR .SID FILE TO LOAD INTO THE IDE EDITOR",
-            surface="surface" if not ms.is_modern else "surface_alt",
-            bootstyle="success" if ms.is_modern else None,
-            retro_fg_key="success",
-            retro_size=8,
-            padx=10 if ms.is_modern else 0,
-            pady=6 if ms.is_modern else 5,
-            anchor="w" if ms.is_modern else "center",
+            "Choose a .bas, .pbas, .c, .py, .asm, or .sid file to load into the editor.",
+            surface="surface_alt",
+            bootstyle="success",
+            padx=10,
+            pady=6,
+            anchor="w",
         )
         lbl_preview.pack(fill=tk.X, padx=pad_x, pady=4)
 
@@ -1645,9 +1643,7 @@ class OpenFileModal:
             if not folder.exists() or not folder.is_dir():
                 return
             self.current_root = folder.resolve()
-            lbl_dir.configure(
-                text=f"Folder: {self.current_root}" if ms.is_modern else f'DRIVE 8 PATH: "{self.current_root}"'
-            )
+            lbl_dir.configure(text=f"Folder: {self.current_root}")
             lb.delete(0, tk.END)
             entries_map.clear()
 
@@ -1700,22 +1696,22 @@ class OpenFileModal:
         for fkey, flbl, mod_lbl in (
             ("all", "ALL", "All"),
             ("build", "BUILD.PY", "build.py"),
+            ("basic", "BASIC (.BAS/.PBAS)", "BASIC"),
             ("c", "C (.C)", "C"),
             ("py", "PYTHON (.PY)", "Python"),
             ("asm", "6502 (.ASM)", "6502 ASM"),
             ("sid", "SID (.SID)", "SID"),
-            ("media", "PRG / D64 / TAP", "PRG/D64/TAP"),
+            ("bitmap", "KOALA / ART", "Koala/Art"),
+            ("media", "PRG / D64 / TAP / CRT", "Media"),
         ):
             fb = ms.button(
                 filter_row,
-                text=flbl,
-                modern_text=mod_lbl,
+                text=mod_lbl,
                 command=lambda k=fkey: set_type_filter(k),
                 role="secondary",
-                variant="subtle" if ms.is_modern else "filled",
+                variant="subtle",
                 pill=True,
                 height=26,
-                retro_size=8,
                 padx=8,
                 pady=3,
             )
@@ -1756,14 +1752,16 @@ class OpenFileModal:
             chosen = filedialog.askopenfilename(
                 parent=dlg,
                 initialdir=str(self.current_root),
-                title="Select Commodore 64 Source (C, Py, ASM, SID) or Media File",
+                title="Select Commodore 64 Source (BASIC, C, Py, ASM, SID) or Media File",
                 filetypes=[
-                    ("All C64 Studio Files", "*.c *.cpp *.h *.py *.asm *.s *.sid *.prg *.tap *.d64 *.bin"),
+                    ("All C64 Studio Files", "*.bas *.pbas *.c *.cpp *.cc *.cxx *.h *.py *.asm *.s *.sid *.kla *.koa *.koala *.art *.hires *.prg *.tap *.d64 *.crt *.bin"),
+                    ("Commodore BASIC V2 / pBASIC (.bas, .pbas)", "*.bas *.pbas"),
                     ("C / Oscar64 (.c, .cpp, .h)", "*.c *.cpp *.cc *.cxx *.h"),
                     ("Python 6502 Dialect (.py)", "*.py"),
                     ("6502 Assembly (.asm, .s)", "*.asm *.s"),
                     ("SID Music (.sid)", "*.sid"),
-                    ("C64 Disk / Tape / PRG (.d64, .tap, .prg)", "*.d64 *.tap *.prg"),
+                    ("C64 Load Screens (.kla, .koa, .art)", "*.kla *.koa *.koala *.art *.hires"),
+                    ("C64 Disk / Tape / Cart / PRG (.d64, .tap, .crt, .prg)", "*.d64 *.tap *.crt *.prg *.bin"),
                     ("All Files", "*.*"),
                 ],
             )
@@ -1772,7 +1770,7 @@ class OpenFileModal:
                     dlg.destroy()
                 callback(Path(chosen))
 
-        for label, mod_label, target in (
+        for _label, mod_label, target in (
             ("> GAME_DEV/", "game_dev/", Path.cwd() / "game_dev"),
             ("> EXAMPLE_GAMES/", "example_games/", Path.cwd() / "example_games"),
             ("> EXAMPLES/", "examples/", Path.cwd() / "examples"),
@@ -1780,26 +1778,23 @@ class OpenFileModal:
         ):
             ms.button(
                 jump_bar,
-                text=label,
-                modern_text=mod_label,
+                text=mod_label,
                 command=lambda p=target: populate(p if p.exists() else Path.cwd()),
-                role="secondary" if ms.is_modern else "primary",
-                variant="subtle" if ms.is_modern else "filled",
-                icon="folder" if ms.is_modern else None,
+                role="secondary",
+                variant="subtle",
+                icon="folder",
                 height=28,
-                retro_size=8,
                 padx=10,
                 pady=4,
             ).pack(side=tk.LEFT, padx=(0, 6))
 
         ms.button(
             jump_bar,
-            text="OS FILE DIALOG...",
-            modern_text="Browse OS...",
+            text="Browse OS...",
             command=browse_os_dialog,
             role="info",
-            variant="subtle" if ms.is_modern else "filled",
-            icon="folder" if ms.is_modern else None,
+            variant="subtle",
+            icon="folder",
             height=28,
             retro_size=8,
             padx=10,
@@ -2976,6 +2971,13 @@ class C64StudioApp:
 
         self.current_theme = "Commodore 64"
         self.ui_mode: str = UI_MODE_MODERN
+        self.hardware_target: str = normalize_hardware_target(
+            kwargs.get("hardware_target")
+            or os.getenv("C64U_TARGET_HARDWARE")
+            or self._studio_settings.get("hardware_target")
+            or DEFAULT_HARDWARE_TARGET
+        )
+        os.environ["C64U_TARGET_HARDWARE"] = self.hardware_target
         self.modern_theme: str = normalize_modern_theme(
             kwargs.get("modern_theme") or self._studio_settings.get("modern_theme") or DEFAULT_MODERN_THEME
         )
@@ -2998,6 +3000,13 @@ class C64StudioApp:
         self._modern_status_bar = None
         self._modern_busy_badge = None
         self._modern_mode_chip = None
+        self._progress_bar_frame = None
+        self._progress_label = None
+        self._progress_widget = None
+        self._progress_detail_lbl = None
+        self._progress_tasks: dict[int, dict[str, Any]] = {}
+        self._progress_next_token: int = 1
+        self._progress_hide_after_id: Optional[str] = None
         self._last_file_tab_sig = None
         self._last_asm_gutter_lines = 0
         self._last_py_gutter_lines = 0
@@ -3037,7 +3046,7 @@ class C64StudioApp:
         self._border_busy: bool = False
         self._busy_phase: str = "READY // DMA LINK IDLE"
         self._busy_progress: float = 1.0
-        self._boot_active: bool = False
+        self._startup_initialized: bool = False
         self._splash_win: Optional[tk.Toplevel] = None
         self._splash_alpha: float = 0.0
         self._splash_phase: str = "idle"
@@ -3073,7 +3082,7 @@ class C64StudioApp:
             except Exception:
                 pass
 
-        self.root.title('C64U STUDIO // **** COMMODORE 64 ULTIMATE **** 6502 ASM, C (OSCAR64) & PYTHON IDE')
+        self.root.title('C64 ULTIMATE STUDIO - BASIC, ASM (6502), C (OSCAR64) & PYTHON IDE')
         self.root.geometry("1440x920")
         self.root.minsize(1024, 700)
         self.root.protocol("WM_DELETE_WINDOW", self.action_quit)
@@ -3087,7 +3096,7 @@ class C64StudioApp:
         if start_maximized:
             maximize_window(self.root)
 
-        self._finish_boot_sequence()
+        self._init_startup_services()
         if not skip_boot:
             self._show_splash_screen()
 
@@ -3234,6 +3243,11 @@ class C64StudioApp:
         self._modern_status_bar = None
         self._modern_busy_badge = None
         self._modern_mode_chip = None
+        self._progress_bar_frame = None
+        self._progress_label = None
+        self._progress_widget = None
+        self._progress_detail_lbl = None
+        self._progress_hide_after_id = None
         self._last_file_tab_sig = None
         self._last_asm_gutter_lines = 0
         self._last_py_gutter_lines = 0
@@ -3314,6 +3328,22 @@ class C64StudioApp:
             command=self.action_open_command_palette,
         )
         self.btn_command_palette.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_hw_target = StudioButton(
+            self.header_right,
+            text="TARGET: C64U",
+            icon="sliders",
+            bootstyle="info-subtle-pill",
+            height=30,
+            padx=10,
+            command=self.action_toggle_hardware_target,
+        )
+        self.btn_hw_target.pack(side=tk.LEFT, padx=(0, 6))
+        mtk.Tooltip(
+            self.btn_hw_target,
+            text="Click to switch Target Hardware between C64 Ultimate (Default) and Stock C64 (64KB / 1 MHz)",
+        )
+        self._sync_hardware_target_pill()
 
         self.bridge_status_lbl = StudioButton(
             self.header_right,
@@ -3687,7 +3717,13 @@ class C64StudioApp:
                 self.menu_buttons[item_id] = b
                 self.menu_columns[cat_key].append(item_id)
 
-        # Register quick theme switch command in Command Palette
+        # Register quick theme & hardware target commands in Command Palette
+        self._modern_command_palette.register(
+            "Toggle Target Hardware (C64 Ultimate / Stock C64)",
+            self.action_toggle_hardware_target,
+            category="Hardware",
+            icon="cpu",
+        )
         self._modern_command_palette.register(
             "Toggle Dark / Light Modern Theme",
             lambda: self.set_modern_theme(
@@ -4817,12 +4853,45 @@ class C64StudioApp:
 
         self._modern_shell.pack_forget()
         self._modern_status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
+        # Docked ModernTtk Progress Bar Strip (hidden when idle; appears during compile/build/DMA/AI tasks)
+        self._progress_bar_frame = mtk.Frame(self.studio_frame, surface_role="surface", padx=14, pady=5)
+        self._progress_label = mtk.Label(
+            self._progress_bar_frame,
+            text="Working...",
+            surface_role="surface",
+            bold=True,
+            anchor="w",
+        )
+        self._progress_label.pack(side=tk.LEFT, padx=(0, 12))
+        self._progress_detail_lbl = mtk.Label(
+            self._progress_bar_frame,
+            text="",
+            surface_role="surface",
+            muted=True,
+            font_size_delta=-1,
+            width=18,
+            anchor="e",
+        )
+        self._progress_detail_lbl.pack(side=tk.RIGHT, padx=(12, 0))
+        self._progress_widget = mtk.ProgressBar(
+            self._progress_bar_frame,
+            value=0.0,
+            maximum=100.0,
+            mode="indeterminate",
+            show_percent=True,
+            bootstyle="primary",
+            height=16,
+        )
+        self._progress_widget.stop()
+        self._progress_widget.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
         self._modern_shell.pack(fill=tk.BOTH, expand=True)
 
         self.switch_tab("tab-asm")
 
     # -----------------------------------------------------------------------
-    # Startup Splash Screen ("C64 Studio by Station88 Retro" Fade In / Out)
+    # Startup Splash Screen ("C64 Studio by Station88 Retro" (animate to top left)
     # -----------------------------------------------------------------------
 
     def _set_splash_alpha(self, alpha: float) -> None:
@@ -5226,18 +5295,14 @@ class C64StudioApp:
         if animate_shine:
             self._start_logo_edge_shine()
 
-    def _finish_boot_sequence(self) -> None:
-        """Show the ready-to-use C64 Studio IDE immediately."""
-        if self.studio_frame.winfo_ismapped():
+    def _init_startup_services(self) -> None:
+        """Initialize startup logs, AI CLI watcher/detection, and C64U/KickAss checks (idempotent)."""
+        if self._startup_initialized:
             return
-        self._boot_active = False
-        self._border_busy = False
-        self.studio_frame.pack(fill=tk.BOTH, expand=True)
+        self._startup_initialized = True
         self._draw_bottom_deck()
-        self._write_log('**** COMMODORE 64 BASIC V2 ****  //  LOAD "C64U-STUDIO",8,1  //  READY.')
-        self._write_log(f"C64U Target: http://{self.client.host}:{self.client.port}")
-        self._write_log("Font Credit: 'Pet Me 64' by Kreative Korporation / Kreative Software (Free Use License 1.2f).")
-        self._write_log("F3 loads a file, 40 GAME DEV starts something new. Then F7 builds it and F5 runs it.")
+        self._write_log(f"C64U Studio Ready  //  Target: http://{self.client.host}:{self.client.port}")
+        self._write_log("F3 loads a file, Games starts a new project. F7 compiles and F5 sends to C64U.")
         if not self.agy_chat_text.get("1.0", "end-1c").strip():
             self._write_agy_chat(
                 "*** C64U STUDIO // GOOGLE ANTIGRAVITY CLI (`agy`) AI ASSISTANT ***\n"
@@ -5407,6 +5472,34 @@ class C64StudioApp:
         if check_now and getattr(self, "_in_mainloop", False):
             self.check_bridge_status(notify_user=True)
         return self.client.host, self.client.port
+
+    def _sync_hardware_target_pill(self) -> None:
+        if not hasattr(self, "btn_hw_target") or not self.btn_hw_target.winfo_exists():
+            return
+        is_stock = self.hardware_target == HARDWARE_TARGET_STOCK
+        self.btn_hw_target.configure(
+            text="TARGET: STOCK C64" if is_stock else "TARGET: C64U",
+            bootstyle="warning-subtle-pill" if is_stock else "info-subtle-pill",
+        )
+
+    def set_hardware_target(self, target: str, *, persist: bool = True) -> str:
+        """Switch active target hardware between ``'c64u'`` (C64 Ultimate, default) and ``'stock_c64'``."""
+        norm = normalize_hardware_target(target)
+        self.hardware_target = norm
+        os.environ["C64U_TARGET_HARDWARE"] = norm
+        if persist:
+            self._studio_settings["hardware_target"] = norm
+            save_studio_settings({"hardware_target": norm})
+        self._sync_hardware_target_pill()
+        lbl = hardware_target_label(norm)
+        self._write_log(f"✓ Target Hardware set to: {lbl}")
+        self.notify(f"TARGET HARDWARE: {lbl.upper()}")
+        return norm
+
+    def action_toggle_hardware_target(self) -> str:
+        """Toggle between C64 Ultimate (default) and Stock C64 (64KB / 1 MHz)."""
+        nxt = HARDWARE_TARGET_STOCK if self.hardware_target == HARDWARE_TARGET_C64U else HARDWARE_TARGET_C64U
+        return self.set_hardware_target(nxt, persist=True)
 
     def set_modern_theme(self, theme_name: str, persist: bool = True) -> str:
         """Switch the active ModernTtk palette live."""
@@ -6623,6 +6716,222 @@ class C64StudioApp:
             badge_style = "primary" if self._border_busy else "secondary"
             self._modern_busy_badge.set_text(self._busy_phase[:36], bootstyle=badge_style)
 
+    # -----------------------------------------------------------------------
+    # Global ModernTtk Progress Bar (Compile, Build, DMA, AI & Long Tasks)
+    # -----------------------------------------------------------------------
+
+    def _render_active_progress(self) -> None:
+        if not self.root.winfo_exists():
+            return
+        frame = self._progress_bar_frame
+        bar = self._progress_widget
+        lbl = self._progress_label
+        det = self._progress_detail_lbl
+        if frame is None or bar is None or not frame.winfo_exists():
+            return
+
+        if not self._progress_tasks:
+            return
+
+        # Display the most recently started active task
+        active_id = max(self._progress_tasks.keys())
+        task = self._progress_tasks[active_id]
+        elapsed_s = max(0, int(time.monotonic() - task["started_at"]))
+        title = str(task["title"])
+        mode = str(task["mode"])
+        val = float(task["value"])
+        max_v = max(1.0, float(task["maximum"]))
+        bstyle = str(task["bootstyle"])
+
+        if not frame.winfo_ismapped():
+            try:
+                if self._modern_shell is not None and self._modern_shell.winfo_exists():
+                    frame.pack(side=tk.BOTTOM, fill=tk.X, before=self._modern_shell)
+                else:
+                    frame.pack(side=tk.BOTTOM, fill=tk.X)
+            except tk.TclError:
+                frame.pack(side=tk.BOTTOM, fill=tk.X)
+
+        if lbl is not None and lbl.winfo_exists():
+            lbl.configure(text=title[:72])
+
+        if mode == "indeterminate":
+            if bar.cget("mode") != "indeterminate":
+                bar.configure(bootstyle=bstyle)
+                bar.start(24)
+            else:
+                bar.configure(bootstyle=bstyle)
+            det_txt = f"Working... {elapsed_s}s"
+        else:
+            if bar.cget("mode") == "indeterminate":
+                bar.stop()
+            bar.configure(bootstyle=bstyle, maximum=max_v, value=val)
+            pct = int(round((val / max_v) * 100.0))
+            det_txt = f"{pct}% • {elapsed_s}s"
+
+        if det is not None and det.winfo_exists():
+            det.configure(text=det_txt)
+
+        self._border_busy = True
+        self._busy_phase = title.upper()[:36]
+        self._draw_bottom_deck()
+
+    def start_progress(
+        self,
+        title: str,
+        *,
+        mode: str = "indeterminate",
+        value: float = 0.0,
+        maximum: float = 100.0,
+        bootstyle: str = "primary",
+    ) -> int:
+        """Show the Studio progress bar for a lengthy operation and return a task token."""
+        token = self._progress_next_token
+        self._progress_next_token += 1
+        task = {
+            "title": str(title),
+            "mode": mode,
+            "value": float(value),
+            "maximum": max(1.0, float(maximum)),
+            "bootstyle": bootstyle,
+            "started_at": time.monotonic(),
+        }
+
+        def _apply() -> None:
+            if not self.root.winfo_exists():
+                return
+            if self._progress_hide_after_id is not None:
+                try:
+                    self.root.after_cancel(self._progress_hide_after_id)
+                except tk.TclError:
+                    pass
+                self._progress_hide_after_id = None
+            self._progress_tasks[token] = task
+            self._render_active_progress()
+            if getattr(self, "_in_mainloop", False):
+                try:
+                    self.root.update_idletasks()
+                except tk.TclError:
+                    pass
+
+        if threading.current_thread() is threading.main_thread():
+            _apply()
+        else:
+            try:
+                self.root.after(0, _apply)
+            except (tk.TclError, RuntimeError):
+                pass
+        return token
+
+    def update_progress(
+        self,
+        token: int,
+        *,
+        message: Optional[str] = None,
+        value: Optional[float] = None,
+        maximum: Optional[float] = None,
+        mode: Optional[str] = None,
+        bootstyle: Optional[str] = None,
+    ) -> None:
+        """Thread-safely update an active progress bar task's phase label or percentage."""
+
+        def _apply() -> None:
+            if not self.root.winfo_exists():
+                return
+            task = self._progress_tasks.get(token)
+            if task is None:
+                return
+            if message is not None:
+                task["title"] = str(message)
+            if maximum is not None:
+                task["maximum"] = max(1.0, float(maximum))
+            if value is not None:
+                task["value"] = float(value)
+                if mode is None:
+                    task["mode"] = "determinate"
+            if mode is not None:
+                task["mode"] = mode
+            if bootstyle is not None:
+                task["bootstyle"] = bootstyle
+            self._render_active_progress()
+            if getattr(self, "_in_mainloop", False):
+                try:
+                    self.root.update_idletasks()
+                except tk.TclError:
+                    pass
+
+        if threading.current_thread() is threading.main_thread():
+            _apply()
+        else:
+            try:
+                self.root.after(0, _apply)
+            except (tk.TclError, RuntimeError):
+                pass
+
+    def _hide_progress_bar(self) -> None:
+        self._progress_hide_after_id = None
+        if not self.root.winfo_exists() or self._progress_tasks:
+            return
+        if self._progress_widget is not None and self._progress_widget.winfo_exists():
+            self._progress_widget.stop()
+        if self._progress_bar_frame is not None and self._progress_bar_frame.winfo_exists():
+            try:
+                self._progress_bar_frame.pack_forget()
+            except tk.TclError:
+                pass
+        if not self._agy_busy:
+            self._border_busy = False
+            self._busy_phase = "READY // DMA LINK IDLE"
+            self._draw_bottom_deck()
+
+    def finish_progress(
+        self,
+        token: int,
+        *,
+        message: Optional[str] = None,
+        success: bool = True,
+        hold_ms: int = 650,
+    ) -> None:
+        """Complete a progress task (thread-safe), flash 100% status, and hide when idle."""
+
+        def _apply() -> None:
+            if not self.root.winfo_exists():
+                return
+            prev = self._progress_tasks.pop(token, None)
+            if self._progress_tasks:
+                self._render_active_progress()
+                return
+            bar = self._progress_widget
+            lbl = self._progress_label
+            det = self._progress_detail_lbl
+            if bar is not None and bar.winfo_exists():
+                bar.stop()
+                bar.configure(
+                    bootstyle="success" if success else "danger",
+                    maximum=100.0,
+                    value=100.0,
+                )
+            if lbl is not None and lbl.winfo_exists():
+                done_lbl = message or (
+                    f"✓ {(prev['title'] if prev else 'Done')}" if success else f"✗ {(prev['title'] if prev else 'Failed')}"
+                )
+                lbl.configure(text=done_lbl[:72])
+            if det is not None and det.winfo_exists():
+                det.configure(text="100% • Done" if success else "Failed")
+
+            if getattr(self, "_in_mainloop", False) and hold_ms > 0:
+                self._progress_hide_after_id = self.root.after(hold_ms, self._hide_progress_bar)
+            else:
+                self._hide_progress_bar()
+
+        if threading.current_thread() is threading.main_thread():
+            _apply()
+        else:
+            try:
+                self.root.after(0, _apply)
+            except (tk.TclError, RuntimeError):
+                pass
+
     def _pulse_raster_border(self, phase_label: str, duration_ms: int = 420) -> None:
         """Highlight the status-bar activity badge during build/DMA operations."""
         self._border_busy = True
@@ -6631,7 +6940,7 @@ class C64StudioApp:
         self._draw_bottom_deck()
 
         def _stop_busy():
-            if not self.root.winfo_exists() or self._agy_busy:
+            if not self.root.winfo_exists() or self._agy_busy or self._progress_tasks:
                 return
             self._border_busy = False
             self._busy_phase = "READY // DMA LINK IDLE"
@@ -6643,6 +6952,9 @@ class C64StudioApp:
         if not self.root.winfo_exists():
             return
         self._anim_tick = (self._anim_tick + 1) % 10000
+
+        if self._progress_tasks:
+            self._render_active_progress()
 
         if self._agy_busy:
             elapsed_s = max(0, int(time.monotonic() - getattr(self, "_agy_started_at", time.monotonic())))
@@ -7582,7 +7894,7 @@ class C64StudioApp:
                 return False
             tab.loaded_file = Path(chosen)
             tab.title_hint = tab.loaded_file.name
-        elif tab.loaded_file.suffix.lower() in (".prg", ".bin", ".d64", ".tap", ".sid"):
+        elif tab.loaded_file.suffix.lower() in (".prg", ".bin", ".d64", ".tap", ".crt", ".sid", ".kla", ".koa", ".koala", ".art", ".hires"):
             # Never overwrite binary media images with disassembled text
             tab.loaded_file = tab.loaded_file.with_name(f"{tab.loaded_file.stem}_decompiled.asm")
 
@@ -7704,7 +8016,7 @@ class C64StudioApp:
 
     def _save_loaded_file(self) -> None:
         """Save the active loaded source file if it has a valid non-binary path."""
-        if not self.loaded_file or self.loaded_file.suffix.lower() in (".prg", ".bin", ".d64", ".tap", ".sid"):
+        if not self.loaded_file or self.loaded_file.suffix.lower() in (".prg", ".bin", ".d64", ".tap", ".crt", ".sid", ".kla", ".koa", ".koala", ".art", ".hires"):
             return
         tab = self._ensure_active_file_tab()
         self._save_tab(tab)
@@ -8088,9 +8400,11 @@ class C64StudioApp:
             if not bas_source.strip():
                 self.notify("NO BASIC / pBASIC SOURCE TO COMPILE", severity="warning")
                 return
+            prog_tok = self.start_progress("Compiling BASIC V2 / pBASIC...", mode="determinate", value=35)
             out_prg = self.loaded_file.with_suffix(".prg").resolve() if self.loaded_file else Path("./output.prg").resolve()
             bas_res = compile_basic(bas_source, auto_pbasic=True)
             if bas_res.success:
+                self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=80)
                 out_prg.parent.mkdir(parents=True, exist_ok=True)
                 out_prg.write_bytes(bas_res.prg_bytes)
                 self.last_prg_path = out_prg
@@ -8101,6 +8415,7 @@ class C64StudioApp:
                 if package_extra:
                     self._package_built_prg(out_prg)
                 self._set_stage(2)
+                self.finish_progress(prog_tok, message=f"Built {out_prg.name}", success=True)
                 if on_done:
                     on_done(out_prg)
                 else:
@@ -8110,6 +8425,7 @@ class C64StudioApp:
                         detail=str(out_prg),
                     )
             else:
+                self.finish_progress(prog_tok, message="BASIC compile failed", success=False)
                 err_txt = "\n".join(bas_res.errors) or "BASIC V2 / pBASIC compilation failed."
                 self._handle_compile_failure("BASIC V2 / pBASIC COMPILE", err_txt, "basic")
             return
@@ -8136,49 +8452,72 @@ class C64StudioApp:
                     target_c = temp_c = Path(tmp.name)
             detected_cc = self.compiler.detect_assembler(target_c)
             self._write_log(f"Compiling C/C++ source {target_c.name} → {out_prg.name} with {detected_cc.upper()}...")
-            comp_res = self.compiler.compile(target_c, output_prg=out_prg, assembler="auto")
-            if temp_c:
-                temp_c.unlink(missing_ok=True)
-            if comp_res.success and out_prg.exists():
-                self.last_prg_path = out_prg
-                sz = out_prg.stat().st_size
-                self._write_log(f"✓ Compiled {out_prg.name} ({sz} bytes) via {detected_cc.upper()}")
-                asm_loaded = False
-                if comp_res.asm_file and comp_res.asm_file.is_file():
-                    try:
-                        asm_listing = comp_res.asm_file.read_text(encoding="utf-8", errors="ignore")
-                        if asm_listing.strip():
-                            self.last_asm = asm_listing
-                            self._set_asm_text(asm_listing)
-                            asm_loaded = True
-                            self._write_log(
-                                f"  ↳ Loaded {detected_cc.upper()} 6502 assembly listing ({len(asm_listing.splitlines()):,} lines) into ASM view."
-                            )
-                    except Exception:
-                        pass
-                if not asm_loaded:
-                    try:
-                        dec = decompile_prg(out_prg.read_bytes(), name=out_prg.stem)
-                        self.last_asm = dec.assembly
-                        self._set_asm_text(dec.assembly)
-                        self._write_log(f"  ↳ Disassembled {dec.instruction_count:,} optimized 6502 instructions into ASM view.")
-                    except Exception:
-                        pass
-                self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES // {detected_cc.upper()})")
-                if package_extra:
-                    self._package_built_prg(out_prg)
-                self._set_stage(2)
-                if on_done:
-                    on_done(out_prg)
+            prog_tok = self.start_progress(
+                f"Compiling {target_c.name} with {detected_cc.upper()}...",
+                mode="indeterminate",
+                bootstyle="primary",
+            )
+
+            def _finish_c(comp_res) -> None:
+                if temp_c:
+                    temp_c.unlink(missing_ok=True)
+                if not self.root.winfo_exists():
+                    return
+                if comp_res.success and out_prg.exists():
+                    self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=85)
+                    self.last_prg_path = out_prg
+                    sz = out_prg.stat().st_size
+                    self._write_log(f"✓ Compiled {out_prg.name} ({sz} bytes) via {detected_cc.upper()}")
+                    asm_loaded = False
+                    if comp_res.asm_file and comp_res.asm_file.is_file():
+                        try:
+                            asm_listing = comp_res.asm_file.read_text(encoding="utf-8", errors="ignore")
+                            if asm_listing.strip():
+                                self.last_asm = asm_listing
+                                self._set_asm_text(asm_listing)
+                                asm_loaded = True
+                                self._write_log(
+                                    f"  ↳ Loaded {detected_cc.upper()} 6502 assembly listing ({len(asm_listing.splitlines()):,} lines) into ASM view."
+                                )
+                        except Exception:
+                            pass
+                    if not asm_loaded:
+                        try:
+                            dec = decompile_prg(out_prg.read_bytes(), name=out_prg.stem)
+                            self.last_asm = dec.assembly
+                            self._set_asm_text(dec.assembly)
+                            self._write_log(f"  ↳ Disassembled {dec.instruction_count:,} optimized 6502 instructions into ASM view.")
+                        except Exception:
+                            pass
+                    self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES // {detected_cc.upper()})")
+                    if package_extra:
+                        self._package_built_prg(out_prg)
+                    self._set_stage(2)
+                    self.finish_progress(prog_tok, message=f"Compiled {out_prg.name}", success=True)
+                    if on_done:
+                        on_done(out_prg)
+                    else:
+                        self.show_completion_popup(
+                            "Build Complete",
+                            f"Compiled {out_prg.name} ({sz:,} bytes) via {detected_cc.upper()}.",
+                            detail=str(out_prg),
+                        )
                 else:
-                    self.show_completion_popup(
-                        "Build Complete",
-                        f"Compiled {out_prg.name} ({sz:,} bytes) via {detected_cc.upper()}.",
-                        detail=str(out_prg),
-                    )
+                    self.finish_progress(prog_tok, message=f"{detected_cc.upper()} compile failed", success=False)
+                    err = comp_res.error_message or comp_res.stderr or comp_res.stdout
+                    self._handle_compile_failure(f"C / {detected_cc.upper()} COMPILE", err, "c")
+
+            if getattr(self, "_in_mainloop", False):
+                def _c_worker() -> None:
+                    res_c = self.compiler.compile(target_c, output_prg=out_prg, assembler="auto")
+                    try:
+                        self.root.after(0, lambda: _finish_c(res_c))
+                    except (tk.TclError, RuntimeError):
+                        if temp_c:
+                            temp_c.unlink(missing_ok=True)
+                threading.Thread(target=_c_worker, daemon=True).start()
             else:
-                err = comp_res.error_message or comp_res.stderr or comp_res.stdout
-                self._handle_compile_failure(f"C / {detected_cc.upper()} COMPILE", err, "c")
+                _finish_c(self.compiler.compile(target_c, output_prg=out_prg, assembler="auto"))
             return
 
         self._pulse_raster_border("ASSEMBLING 6502 → PRG BINARY", 450)
@@ -8212,31 +8551,53 @@ class C64StudioApp:
                 target_asm = temp_asm = Path(tmp.name)
 
         self._write_log(f"Assembling {target_asm.name} → {out_prg.name} with KickAssembler...")
-        comp_res = self.compiler.compile(target_asm, output_prg=out_prg, assembler="auto")
-        if temp_asm:
-            temp_asm.unlink(missing_ok=True)
+        prog_tok = self.start_progress(
+            f"Assembling {target_asm.name} with KickAssembler...",
+            mode="indeterminate",
+            bootstyle="primary",
+        )
 
-        if comp_res.success and out_prg.exists():
-            self.last_prg_path = out_prg
-            sz = out_prg.stat().st_size
-            self._write_log(f"✓ Assembled {out_prg.name} ({sz} bytes)")
-            self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES)")
-            if package_extra:
-                self._package_built_prg(out_prg)
-            self._set_stage(2)
-            if on_done:
-                on_done(out_prg)
+        def _finish_asm(comp_res) -> None:
+            if temp_asm:
+                temp_asm.unlink(missing_ok=True)
+            if not self.root.winfo_exists():
+                return
+            if comp_res.success and out_prg.exists():
+                self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=85)
+                self.last_prg_path = out_prg
+                sz = out_prg.stat().st_size
+                self._write_log(f"✓ Assembled {out_prg.name} ({sz} bytes)")
+                self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES)")
+                if package_extra:
+                    self._package_built_prg(out_prg)
+                self._set_stage(2)
+                self.finish_progress(prog_tok, message=f"Assembled {out_prg.name}", success=True)
+                if on_done:
+                    on_done(out_prg)
+                else:
+                    self.show_completion_popup(
+                        "Build Complete",
+                        f"Assembled {out_prg.name} ({sz:,} bytes) successfully.",
+                        detail=str(out_prg),
+                    )
             else:
-                self.show_completion_popup(
-                    "Build Complete",
-                    f"Assembled {out_prg.name} ({sz:,} bytes) successfully.",
-                    detail=str(out_prg),
-                )
+                self.finish_progress(prog_tok, message="6502 assembly failed", success=False)
+                err = comp_res.error_message or comp_res.stderr or comp_res.stdout
+                stage_lbl = "6502 ASM COMPILE" if self.file_mode == "asm" else "PYTHON → 6502 ASM COMPILE"
+                target_mode = "asm" if self.file_mode == "asm" else "py"
+                self._handle_compile_failure(stage_lbl, err, target_mode)
+
+        if getattr(self, "_in_mainloop", False):
+            def _asm_worker() -> None:
+                res_a = self.compiler.compile(target_asm, output_prg=out_prg, assembler="auto")
+                try:
+                    self.root.after(0, lambda: _finish_asm(res_a))
+                except (tk.TclError, RuntimeError):
+                    if temp_asm:
+                        temp_asm.unlink(missing_ok=True)
+            threading.Thread(target=_asm_worker, daemon=True).start()
         else:
-            err = comp_res.error_message or comp_res.stderr or comp_res.stdout
-            stage_lbl = "6502 ASM COMPILE" if self.file_mode == "asm" else "PYTHON → 6502 ASM COMPILE"
-            target_mode = "asm" if self.file_mode == "asm" else "py"
-            self._handle_compile_failure(stage_lbl, err, target_mode)
+            _finish_asm(self.compiler.compile(target_asm, output_prg=out_prg, assembler="auto"))
 
     def _build_program(
         self,
@@ -8299,10 +8660,21 @@ class C64StudioApp:
         sz = prg_path.stat().st_size
         src_name = self.loaded_file.name if self.loaded_file else prg_path.name
         self._write_log(f"DMA Uploading {prg_path.name} ({sz} bytes) to C64U at {self.client.base_url}...")
+        prog_tok = self.start_progress(
+            f"DMA Uploading {prg_path.name} ({sz:,} B) to C64U...",
+            mode="determinate",
+            value=25,
+            bootstyle="success",
+        )
 
         def _dma_worker():
             try:
                 dma_res = self.client.run_prg(prg_path)
+                self.update_progress(
+                    prog_tok,
+                    message=f"Validating {prg_path.name} on C64U screen...",
+                    value=65,
+                )
                 src_for_val = self.loaded_file if (self.loaded_file and self.loaded_file.is_file()) else None
                 report = self.validator.validate_deployment(
                     client=self.client,
@@ -8314,6 +8686,7 @@ class C64StudioApp:
                     runner_response=str(dma_res),
                 )
                 self.last_validation_report = report
+                self.finish_progress(prog_tok, message=f"Running {prg_path.name} on C64U", success=True)
                 self.root.after(0, lambda: (
                     self._write_log(f"✓ DMA RUN Executed Successfully! Response: {dma_res}"),
                     self._write_log(report.format_report(include_full_screen=True)),
@@ -8326,6 +8699,7 @@ class C64StudioApp:
                     ),
                 ))
             except Exception as exc:
+                self.finish_progress(prog_tok, message="DMA upload failed", success=False)
                 src_for_val = self.loaded_file if (self.loaded_file and self.loaded_file.is_file()) else None
                 report = self.validator.validate_deployment(
                     client=self.client,
@@ -8371,6 +8745,19 @@ class C64StudioApp:
 
         self._pulse_raster_border(f'LOADING "{path.name.upper()}",8,1', 420)
         kind = classify_file(path)
+
+        if kind in ("kla", "koa", "koala", "art", "hires"):
+            self.action_open_load_screen_studio()
+            ls_win = getattr(self, "_load_screen_studio_window", None)
+            if ls_win is not None:
+                try:
+                    ls_win.load_imported_c64_screen(path)
+                    self._write_log(f"✓ Opened C64 bitmap {path.name} in Load Screen Studio.")
+                    self.notify(f'OPENED "{path.name.upper()}" IN LOAD SCREEN STUDIO')
+                except Exception as exc:
+                    self._write_log(f"✗ Could not open C64 bitmap {path.name}: {exc}")
+                    self.notify(f"LOAD SCREEN IMPORT FAILED: {exc}", severity="error")
+            return
 
         if kind not in ("build", *DEFINITION_KINDS, "c", "python", "asm", "basic", "sid", "d64", "tap", "prg", "bin"):
             self.notify(f"CANNOT LOAD {path.suffix.upper()} FILES", severity="warning")
@@ -8790,6 +9177,7 @@ class C64StudioApp:
         active_dirty = self._is_editor_dirty()
         temp_src: Optional[Path] = None
         out_sid: Optional[Path] = None
+        prog_tok = self.start_progress("Compiling SID music container...", mode="indeterminate", bootstyle="primary")
         try:
             self._pulse_raster_border("COMPILING ASM → SID CONTAINER", 450)
             if (
@@ -8824,6 +9212,7 @@ class C64StudioApp:
             self._write_log(f"✓ SID compiled: {res.output_sid} ({res.payload_size} bytes)")
             self.notify(f"COMPILE TEST OK: {res.output_sid.name} ({res.payload_size} BYTES)")
             self._set_stage(2)
+            self.finish_progress(prog_tok, message=f"Compiled {res.output_sid.name}", success=True)
             if on_done:
                 on_done(res.output_sid)
             else:
@@ -8834,6 +9223,7 @@ class C64StudioApp:
                 )
             return True
         except Exception as exc:
+            self.finish_progress(prog_tok, message="SID compile failed", success=False)
             self._handle_compile_failure("SID MUSIC COMPILE (.SID)", str(exc), lang_mode)
             return False
         finally:
@@ -8996,10 +9386,47 @@ class C64StudioApp:
         tool = GAME_TOOLS[key]
         self._pulse_raster_border(f"{tool.label}: {target.name.upper()}", 600)
         self._write_log(f"▶ {tool.label}: {target}")
+        prog_tok = self.start_progress(
+            f"{tool.label.title()}: {target.name}...",
+            mode="indeterminate",
+            bootstyle="primary",
+        )
+        progress_state = {"pct": 10.0}
+
+        def _on_tool_line(line: str) -> None:
+            s = line.strip()
+            if not s:
+                return
+            low = s.lower()
+            if low.startswith("building "):
+                progress_state["pct"] = max(progress_state["pct"], 15.0)
+                self.update_progress(prog_tok, message=s[:68], value=progress_state["pct"])
+            elif "parsing" in low:
+                progress_state["pct"] = max(progress_state["pct"], 28.0)
+                self.update_progress(prog_tok, message=f"{tool.label.title()}: Parsing source...", value=progress_state["pct"])
+            elif "flex pass 1" in low:
+                progress_state["pct"] = max(progress_state["pct"], 40.0)
+                self.update_progress(prog_tok, message=f"{tool.label.title()}: Assembler pass 1...", value=progress_state["pct"])
+            elif "flex pass 2" in low:
+                progress_state["pct"] = max(progress_state["pct"], 52.0)
+                self.update_progress(prog_tok, message=f"{tool.label.title()}: Assembler pass 2...", value=progress_state["pct"])
+            elif "output pass" in low or "writing prg" in low:
+                progress_state["pct"] = max(progress_state["pct"], 66.0)
+                self.update_progress(prog_tok, message=f"{tool.label.title()}: Writing PRG binary...", value=progress_state["pct"])
+            elif low.startswith("game check:"):
+                progress_state["pct"] = max(progress_state["pct"], 80.0)
+                self.update_progress(prog_tok, message=f"{tool.label.title()}: {s[:56]}", value=progress_state["pct"])
+            elif low.startswith("wrote "):
+                progress_state["pct"] = min(92.0, progress_state["pct"] + 8.0)
+                self.update_progress(prog_tok, message=f"{tool.label.title()}: {s[:56]}", value=progress_state["pct"])
 
         def _worker():
             try:
-                result = run_tool(key, target)
+                try:
+                    result = run_tool(key, target, on_line=_on_tool_line)
+                except TypeError:
+                    # Compatibility with test stubs that mock run_tool(key, target)
+                    result = run_tool(key, target)
             finally:
                 if cleanup_path is not None:
                     cleanup_path.unlink(missing_ok=True)
@@ -9010,6 +9437,7 @@ class C64StudioApp:
                 for line in result.output.splitlines():
                     self._write_log(f"  {line}")
                 if not result.ok:
+                    self.finish_progress(prog_tok, message=f"{tool.label.title()} failed", success=False)
                     if key in ("build", *DEFINITION_KINDS):
                         err_lang = "asm" if self.file_mode == "asm" else "def"
                         self._handle_compile_failure(f"{tool.label} COMPILE", result.output, err_lang)
@@ -9044,6 +9472,7 @@ class C64StudioApp:
                 if page:
                     self._open_review_page(page)
                 self._set_stage(max(self.stage, 2))
+                self.finish_progress(prog_tok, message=f"{tool.label.title()} complete", success=True)
                 if on_done:
                     on_done(prg)
                 else:
@@ -10687,6 +11116,11 @@ class C64StudioApp:
         self._agy_status_base = f"{tag} CONNECTING ({target_lang.upper()})"
         self._border_busy = True
         self._busy_phase = f"{self._agy_status_base} [0S]"
+        ai_prog_tok = self.start_progress(
+            f"{disp_name} ({target_lang.upper()}): Connecting...",
+            mode="indeterminate",
+            bootstyle="info",
+        )
         self.btn_agy_send.configure(state=tk.DISABLED, text="... CONNECTING (0s)")
         self._set_agy_live_banner(
             True,
@@ -10709,6 +11143,7 @@ class C64StudioApp:
             self._agy_status_base = status_msg[:36]
             elapsed_s = max(0, int(time.monotonic() - self._agy_started_at))
             self._busy_phase = f"{self._agy_status_base} [{elapsed_s}S]"[:46]
+            self.update_progress(ai_prog_tok, message=f"{disp_name}: {status_msg[:54]}")
             short_btn = status_msg.replace(f"{tag} ", "").replace("AGY ", "")[:14]
             self.btn_agy_send.configure(text=f"... {short_btn} ({elapsed_s}s)")
             self._set_agy_live_banner(
@@ -10756,6 +11191,11 @@ class C64StudioApp:
             self._border_busy = False
             self._busy_phase = "READY // DMA LINK IDLE"
             self.last_agy_result = res
+            self.finish_progress(
+                ai_prog_tok,
+                message=f"{disp_name} finished" if res.success else f"{disp_name} error",
+                success=res.success,
+            )
             if self.root.winfo_exists():
                 self._set_agy_live_banner(False)
                 self.btn_agy_send.configure(state=tk.NORMAL, text=f"▶ ASK {tag}")
@@ -10863,6 +11303,7 @@ class C64StudioApp:
                     effort=effort_level,
                     provider=prov,
                     restrict_to_ide_scope=True,
+                    hardware_target=self.hardware_target,
                     on_delta=lambda d: self.root.after(0, lambda chunk=d: _handle_delta(chunk)),
                     on_status=lambda s: self.root.after(0, lambda st_msg=s: _handle_status(st_msg)),
                     on_file_write=lambda p, c: self.root.after(
@@ -10894,6 +11335,7 @@ class C64StudioApp:
                 effort=effort_level,
                 provider=prov,
                 restrict_to_ide_scope=True,
+                hardware_target=self.hardware_target,
                 on_delta=_handle_delta,
                 on_status=_handle_status,
                 on_file_write=_handle_file_write,
@@ -11067,7 +11509,7 @@ class C64StudioApp:
 
     def _iter_watched_workspace_files(self) -> list[Path]:
         """Return candidate source files across the workspace for external CLI live sync."""
-        watched_exts = {".asm", ".s", ".c", ".cpp", ".cc", ".cxx", ".py", ".sid"}
+        watched_exts = {".asm", ".s", ".bas", ".pbas", ".c", ".cpp", ".cc", ".cxx", ".h", ".py", ".sid"}
         ignored_dirs = {
             ".git",
             ".venv",
@@ -11358,7 +11800,7 @@ class C64StudioApp:
             async def __aenter__(self):
                 try:
                     app.root.withdraw()
-                    app._finish_boot_sequence()
+                    app._init_startup_services()
                     app.root.update_idletasks()
                 except tk.TclError:
                     pass

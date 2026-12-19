@@ -14,7 +14,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .env import (
     find_default_kickass_jar,
@@ -109,8 +109,18 @@ class ToolResult:
         return next((p for p in self.produced if p.suffix.lower() == suffix), None)
 
 
-def run_tool(key: str, target: Path, timeout: float = 600, args: tuple[str, ...] = ()) -> ToolResult:
-    """Run a tool on a target file and collect its output and the files it wrote."""
+def run_tool(
+    key: str,
+    target: Path,
+    timeout: float = 600,
+    args: tuple[str, ...] = (),
+    on_line: Optional[Callable[[str], None]] = None,
+) -> ToolResult:
+    """Run a tool on a target file and collect its output and the files it wrote.
+
+    When ``on_line`` is provided, streams stdout/stderr line-by-line in real time
+    so UI progress bars can display live build / compile steps.
+    """
     import os
 
     root = tools_root()
@@ -123,21 +133,57 @@ def run_tool(key: str, target: Path, timeout: float = 600, args: tuple[str, ...]
     if jar is not None:
         env["KICKASS_JAR"] = str(jar)
 
-    try:
-        res = subprocess.run(
-            [*tool_command(key, target), *args],
-            cwd=root,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return ToolResult(False, str(exc), [])
-    output = (res.stdout + res.stderr).strip()
+    cmd = [*tool_command(key, target), *args]
+    if on_line is None:
+        try:
+            res = subprocess.run(
+                cmd,
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return ToolResult(False, str(exc), [])
+        stdout_text = res.stdout
+        output = (res.stdout + res.stderr).strip()
+        ok = res.returncode == 0
+    else:
+        env["PYTHONUNBUFFERED"] = "1"
+        lines: list[str] = []
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip("\r\n")
+                lines.append(line)
+                try:
+                    on_line(line)
+                except Exception:
+                    pass
+            proc.wait(timeout=timeout)
+            ok = proc.returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            try:
+                proc.kill()  # type: ignore[possibly-undefined]
+            except Exception:
+                pass
+            return ToolResult(False, str(exc), [])
+        stdout_text = "\n".join(lines)
+        output = stdout_text.strip()
+
     produced: list[Path] = []
-    for name in WROTE.findall(res.stdout):
+    for name in WROTE.findall(stdout_text):
         cand = Path(name)
         resolved = cand if cand.is_absolute() else (target.parent / name)
         produced.append(resolved)
-    return ToolResult(res.returncode == 0, output, produced)
+    return ToolResult(ok, output, produced)

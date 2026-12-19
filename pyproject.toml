@@ -48,6 +48,9 @@ dev = [
     "pytest>=7.4.0",
     "ruff>=0.1.0",
 ]
+build = [
+    "pyinstaller>=6.10.0",
+]
 
 [project.scripts]
 c64-studio = "c64u_studio.c64_studio:main"

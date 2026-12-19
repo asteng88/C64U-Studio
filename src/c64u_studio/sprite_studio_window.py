@@ -31,6 +31,7 @@ from PIL import Image, ImageTk
 
 from .compiler import CrossCompiler
 from .gamedev import tools_root
+from .load_screen import discover_game_load_screens, import_c64_load_screen
 from .modern_ui import (
     HAS_MODERNTTK,
     ModalStyle,
@@ -199,6 +200,15 @@ class SpriteStudioWindow:
         self.right_tabs: Dict[str, tk.Widget] = {}
         self.right_tab_btns: Dict[str, Any] = {}
         self.active_right_tab: str = "animate"
+        self.detected_koala_paths: List[Path] = []
+        self._loaded_koala_path: Optional[Path] = None
+        self._koala_display_to_path: Dict[str, Path] = {}
+        self.game_koala_lbl: Optional[tk.Label] = None
+        self.game_koala_combo: Any = None
+        self.load_game_koala_btn: Any = None
+        self.open_koala_editor_btn: Any = None
+        self.import_koala_btn: Any = None
+        self.game_koala_var: Optional[tk.StringVar] = None
 
         # Tk variables
         self.name_var: Optional[tk.StringVar] = None
@@ -241,6 +251,7 @@ class SpriteStudioWindow:
         if self.win is not None and self.win.winfo_exists():
             self.win.lift()
             self.win.focus_force()
+            self.refresh_game_koala_detection()
             return self.win
 
         ms = self.ms
@@ -284,6 +295,7 @@ class SpriteStudioWindow:
         self.preserve_aspect_var = tk.BooleanVar(master=win, value=True)
         self.auto_islands_var = tk.BooleanVar(master=win, value=False)
         self.lock_palette_var = tk.BooleanVar(master=win, value=False)
+        self.game_koala_var = tk.StringVar(master=win, value="")
 
         self._build_top_bar(win)
         self._build_main_workspace(win)
@@ -295,6 +307,7 @@ class SpriteStudioWindow:
         self._rebuild_palette_swatches()
         self._sync_tool_buttons()
         self._refresh_all()
+        self.refresh_game_koala_detection()
         if self._initial_tab == "game":
             self.action_scan_game_sprites()
 
@@ -479,48 +492,54 @@ class SpriteStudioWindow:
         ur_row.pack(fill=tk.X, pady=(0, 8))
         self.undo_btn = ms.button(
             ur_row,
-            text="↩ UNDO",
-            modern_text="Undo",
+            text="Undo",
             command=self.undo,
             role="secondary",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
+            icon="undo",
             height=28,
-            retro_size=8,
             padx=10,
             pady=3,
         )
         self.undo_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
         self.redo_btn = ms.button(
             ur_row,
-            text="↪ REDO",
-            modern_text="Redo",
+            text="Redo",
             command=self.redo,
             role="secondary",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
+            icon="redo",
             height=28,
-            retro_size=8,
             padx=10,
             pady=3,
         )
         self.redo_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
 
         # Drawing Tools Grid
-        ms.label(left, "Drawing Tools" if ms.is_modern else "DRAWING TOOLS:", surface="surface", bold=True, retro_fg_key="accent_bright").pack(fill=tk.X, pady=(0, 4))
+        ms.label(left, "Drawing Tools", surface="surface", bold=True).pack(fill=tk.X, pady=(0, 4))
         tools_grid = ms.frame(left, surface="surface")
         tools_grid.pack(fill=tk.X, pady=(0, 6))
         for i in range(2):
             tools_grid.columnconfigure(i, weight=1)
+        tool_icons = {
+            "pen": "pencil",
+            "eraser": "eraser",
+            "fill": "paint_bucket",
+            "dropper": "pipette",
+            "line": "move_diagonal",
+            "rect": "square",
+            "ellipse": "circle",
+        }
         for idx, (tkey, tlabel, _shortcut) in enumerate(TOOL_SPECS):
             tb = ms.button(
                 tools_grid,
-                text=tlabel.upper(),
-                modern_text=tlabel,
+                text=tlabel,
                 command=lambda k=tkey: self.set_tool(k),
                 role="secondary",
-                variant="subtle" if ms.is_modern else "filled",
+                variant="subtle",
+                icon=tool_icons.get(tkey),
                 pill=False,
                 height=28,
-                retro_size=8,
                 padx=6,
                 pady=3,
             )
@@ -540,20 +559,20 @@ class SpriteStudioWindow:
         self._make_toggle(opt_row2, "Onion Skin", self.onion_skin_var, command=self._render_canvas).pack(side=tk.LEFT)
 
         # Transforms
-        ms.label(left, "Transforms & Cleanup" if ms.is_modern else "TRANSFORMS:", surface="surface", bold=True, retro_fg_key="accent_bright").pack(fill=tk.X, pady=(0, 4))
+        ms.label(left, "Transforms & Cleanup", surface="surface", bold=True).pack(fill=tk.X, pady=(0, 4))
         shift_row = ms.frame(left, surface="surface")
         shift_row.pack(fill=tk.X, pady=(0, 3))
-        for txt, dx, dy in (("←", -1, 0), ("↑", 0, -1), ("↓", 0, 1), ("→", 1, 0)):
+        for ic, dx, dy in (("arrow_left", -1, 0), ("arrow_up", 0, -1), ("arrow_down", 0, 1), ("arrow_right", 1, 0)):
             ms.button(
                 shift_row,
-                text=txt,
+                text="",
                 command=lambda x=dx, y=dy: self.action_shift(x, y),
                 role="secondary",
-                variant="subtle" if ms.is_modern else "filled",
+                variant="subtle",
+                icon=ic,
                 pill=False,
                 height=26,
-                retro_size=8,
-                padx=8,
+                padx=6,
                 pady=2,
             ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
 
@@ -562,38 +581,36 @@ class SpriteStudioWindow:
         for i in range(3):
             xf_grid.columnconfigure(i, weight=1)
         xforms = [
-            ("Flip H", self.action_flip_h),
-            ("Flip V", self.action_flip_v),
-            ("Rot 90°", self.action_rotate_90),
-            ("Center", self.action_auto_center),
-            ("Tidy", self.action_tidy_frame),
-            ("Invert", self.action_invert),
+            ("Flip H", "flip_horizontal", self.action_flip_h),
+            ("Flip V", "flip_vertical", self.action_flip_v),
+            ("Rot 90°", "rotate_cw", self.action_rotate_90),
+            ("Center", "crosshair", self.action_auto_center),
+            ("Tidy", "wand", self.action_tidy_frame),
+            ("Invert", "contrast", self.action_invert),
         ]
-        for idx, (lbl, fn) in enumerate(xforms):
+        for idx, (lbl, ic, fn) in enumerate(xforms):
             ms.button(
                 xf_grid,
-                text=lbl.upper(),
-                modern_text=lbl,
+                text=lbl,
                 command=fn,
                 role="secondary",
-                variant="subtle" if ms.is_modern else "filled",
+                variant="subtle",
+                icon=ic,
                 pill=False,
                 height=26,
-                retro_size=8,
                 padx=4,
                 pady=2,
             ).grid(row=idx // 3, column=idx % 3, sticky="ew", padx=2, pady=2)
 
         ms.button(
             left,
-            text="CLEAR FRAME",
-            modern_text="Clear Frame",
+            text="Clear Frame",
             command=self.action_clear_frame,
             role="danger",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
+            icon="trash_2",
             pill=True,
             height=26,
-            retro_size=8,
             padx=8,
             pady=3,
         ).pack(fill=tk.X, pady=(0, 8))
@@ -626,25 +643,29 @@ class SpriteStudioWindow:
 
         ms.button(
             ctop,
-            text="+",
+            text="",
+            icon="zoom_in",
             command=lambda: self.set_zoom(self.zoom_px + 2),
             role="secondary",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
             height=26,
-            padx=8,
+            width=30,
+            padx=6,
             pady=2,
         ).pack(side=tk.RIGHT, padx=(4, 0))
         ms.button(
             ctop,
-            text="−",
+            text="",
+            icon="zoom_out",
             command=lambda: self.set_zoom(self.zoom_px - 2),
             role="secondary",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
             height=26,
-            padx=8,
+            width=30,
+            padx=6,
             pady=2,
         ).pack(side=tk.RIGHT, padx=(4, 0))
-        ms.label(ctop, "Zoom:", surface="surface", muted=ms.is_modern, retro_size=8).pack(side=tk.RIGHT, padx=(0, 4))
+        ms.label(ctop, "Zoom:", surface="surface", muted=True).pack(side=tk.RIGHT, padx=(0, 4))
 
         # Interactive Pixel Grid Canvas
         canvas_holder = ms.frame(center, surface="surface_alt", padx=8, pady=8)
@@ -701,23 +722,22 @@ class SpriteStudioWindow:
         )
         fps_cb.pack(side=tk.LEFT, padx=(0, 10))
 
-        for lbl, mlbl, fn, role in (
-            ("+ ADD", "+ Frame", self.action_add_frame, "primary"),
-            ("DUP", "Duplicate", self.action_duplicate_frame, "secondary"),
-            ("DEL", "Delete", self.action_delete_frame, "danger"),
-            ("◀", "◀", lambda: self.action_move_frame(-1), "secondary"),
-            ("▶", "▶", lambda: self.action_move_frame(1), "secondary"),
+        for mlbl, ic, fn, role in (
+            ("Frame", "plus", self.action_add_frame, "primary"),
+            ("Duplicate", "copy_plus", self.action_duplicate_frame, "secondary"),
+            ("Delete", "trash_2", self.action_delete_frame, "danger"),
+            ("", "chevron_left", lambda: self.action_move_frame(-1), "secondary"),
+            ("", "chevron_right", lambda: self.action_move_frame(1), "secondary"),
         ):
             ms.button(
                 tl_bar,
-                text=lbl,
-                modern_text=mlbl,
+                text=mlbl,
                 command=fn,
                 role=role,
-                variant="subtle" if ms.is_modern else "filled",
+                variant="subtle",
+                icon=ic,
                 height=28,
-                retro_size=8,
-                padx=8,
+                padx=8 if mlbl else 6,
                 pady=3,
             ).pack(side=tk.LEFT, padx=(0, 4))
 
@@ -732,22 +752,21 @@ class SpriteStudioWindow:
 
         tab_bar = ms.frame(right, surface="surface")
         tab_bar.pack(fill=tk.X, pady=(0, 8))
-        for tkey, tlbl in (
-            ("game", "Game"),
-            ("animate", "Animate"),
-            ("import", "Import"),
-            ("export", "Export"),
+        for tkey, tlbl, ic in (
+            ("game", "Game", "folder_open"),
+            ("animate", "Animate", "play"),
+            ("import", "Import", "file_image"),
+            ("export", "Export", "download"),
         ):
             tb = ms.button(
                 tab_bar,
-                text=tlbl.upper(),
-                modern_text=tlbl,
+                text=tlbl,
                 command=lambda k=tkey: self.switch_right_tab(k),
                 role="secondary",
-                variant="subtle" if ms.is_modern else "filled",
+                variant="subtle",
+                icon=ic,
                 pill=True,
                 height=28,
-                retro_size=8,
                 padx=6,
                 pady=3,
             )
@@ -834,6 +853,81 @@ class SpriteStudioWindow:
         )
         self.reinsert_tab_btn.pack(fill=tk.X)
         self.reinsert_tab_btn.configure(state=tk.DISABLED)
+
+        # Auto-Detected Game Koala Load Screen Card
+        koala_card, koala_body = ms.card(
+            tab,
+            title="Game Koala Screen (Auto-Detect)",
+            subtitle="Detects the loaded game's .KLA/.ART screen to load into Sprite Studio or edit full-screen.",
+            padding=10,
+            retro_pad=(8, 6),
+        )
+        koala_card.pack(fill=tk.X, pady=(0, 8))
+
+        self.game_koala_lbl = ms.label(
+            koala_body,
+            "No game Koala screen detected yet.",
+            surface="surface_alt",
+            muted=ms.is_modern,
+            retro_fg_key="cyan",
+            anchor="w",
+            padx=8,
+            pady=5,
+            wraplength=355,
+        )
+        self.game_koala_lbl.pack(fill=tk.X, pady=(0, 6))
+
+        koala_sel_row = ms.frame(koala_body, surface="surface")
+        koala_sel_row.pack(fill=tk.X, pady=(0, 6))
+        self.game_koala_combo = ms.combobox(
+            koala_sel_row,
+            variable=self.game_koala_var,
+            values=["(None detected)"],
+            width=260,
+            height=28,
+        )
+        self.game_koala_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        ms.button(
+            koala_sel_row,
+            text="DETECT",
+            modern_text="Detect",
+            command=lambda: self.refresh_game_koala_detection(announce=True),
+            role="secondary",
+            variant="subtle",
+            icon="search",
+            height=28,
+            padx=8,
+            pady=2,
+        ).pack(side=tk.LEFT)
+
+        koala_btn_row = ms.frame(koala_body, surface="surface")
+        koala_btn_row.pack(fill=tk.X)
+        self.load_game_koala_btn = ms.button(
+            koala_btn_row,
+            text="LOAD KOALA",
+            modern_text="Load Game Koala",
+            command=self.action_load_game_koala,
+            role="primary",
+            icon="file_image",
+            height=30,
+            padx=10,
+            pady=4,
+        )
+        self.load_game_koala_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        self.open_koala_editor_btn = ms.button(
+            koala_btn_row,
+            text="FULL SCREEN",
+            modern_text="Edit Full Screen",
+            command=self.action_open_koala_in_load_screen_studio,
+            role="info",
+            variant="subtle",
+            icon="monitor",
+            height=30,
+            padx=10,
+            pady=4,
+        )
+        self.open_koala_editor_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         # Scrollable discovered sprite groups list
         list_outer = ms.frame(tab, surface="surface_alt")
@@ -940,13 +1034,12 @@ class SpriteStudioWindow:
         ms.entry(tw_row, textvariable=self.tween_count_var, width=44, height=28).pack(side=tk.LEFT, padx=(0, 6))
         self.tween_btn = ms.button(
             tw_row,
-            text="TWEEN",
-            modern_text="Insert Tweens",
+            text="Insert Tweens",
             command=self.action_tween_next_frame,
             role="info",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
+            icon="blend",
             height=28,
-            retro_size=8,
             padx=10,
             pady=3,
         )
@@ -1054,17 +1147,44 @@ class SpriteStudioWindow:
 
         self.paste_img_btn = ms.button(
             btn_r,
-            text="PASTE (CTRL+V)",
-            modern_text="Paste Clipboard",
+            text="Paste Clipboard",
             command=self.action_paste_clipboard_image,
             role="info",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
+            icon="clipboard_paste",
             height=32,
-            retro_size=8,
             padx=10,
             pady=4,
         )
         self.paste_img_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        koala_imp_row = ms.frame(src_body, surface="surface")
+        koala_imp_row.pack(fill=tk.X, pady=(6, 0))
+        self.import_koala_btn = ms.button(
+            koala_imp_row,
+            text="LOAD GAME KOALA",
+            modern_text="Load Game Koala",
+            command=self.action_load_game_koala,
+            role="success",
+            variant="subtle",
+            icon="monitor",
+            height=30,
+            padx=10,
+            pady=4,
+        )
+        self.import_koala_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        ms.button(
+            koala_imp_row,
+            text="DETECT",
+            modern_text="Detect",
+            command=lambda: self.refresh_game_koala_detection(announce=True),
+            role="secondary",
+            variant="subtle",
+            icon="search",
+            height=30,
+            padx=8,
+            pady=4,
+        ).pack(side=tk.LEFT)
 
         # AI Tidy-Up & Hardware Quantizer Controls
         tidy_outer, tidy_body = ms.card(tab, title="AI De-Fade & Hardware Quantizer", padding=10, retro_pad=(8, 6))
@@ -1171,44 +1291,41 @@ class SpriteStudioWindow:
         row1.pack(fill=tk.X, pady=(0, 4))
         ms.button(
             row1,
-            text="COPY CODE",
-            modern_text="Copy Code",
+            text="Copy Code",
             command=self.action_copy_code,
             role="primary",
+            icon="copy",
             height=30,
-            retro_size=8,
             padx=8,
             pady=3,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
         ms.button(
             row1,
-            text="SAVE CODE",
-            modern_text="Save .asm/.py",
+            text="Save .asm/.py",
             command=self.action_save_code_file,
             role="secondary",
-            variant="subtle" if ms.is_modern else "filled",
+            variant="subtle",
+            icon="save",
             height=30,
-            retro_size=8,
             padx=8,
             pady=3,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 0))
 
         row2 = ms.frame(tab, surface="surface")
         row2.pack(fill=tk.X)
-        for lbl, mlbl, fn in (
-            (".BIN", "Save .bin", self.action_export_binary),
-            ("PNG SHEET", "PNG Sheet", self.action_export_png_sheet),
-            ("ANIM GIF", "Export GIF", self.action_export_gif),
+        for mlbl, ic, fn in (
+            ("Save .bin", "binary", self.action_export_binary),
+            ("PNG Sheet", "file_image", self.action_export_png_sheet),
+            ("Export GIF", "film", self.action_export_gif),
         ):
             ms.button(
                 row2,
-                text=lbl,
-                modern_text=mlbl,
+                text=mlbl,
                 command=fn,
                 role="secondary",
-                variant="subtle" if ms.is_modern else "filled",
+                variant="subtle",
+                icon=ic,
                 height=28,
-                retro_size=8,
                 padx=6,
                 pady=3,
             ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
@@ -2185,16 +2302,22 @@ class SpriteStudioWindow:
     def action_import_image_file(self) -> None:
         chosen = filedialog.askopenfilename(
             parent=self.win,
-            title="Load Sprite Image or Sprite Sheet",
+            title="Load Sprite Image, Sprite Sheet, or C64 Koala Screen",
             filetypes=[
+                ("Images & C64 Koala Screens", "*.png *.jpg *.jpeg *.bmp *.gif *.webp *.kla *.koa *.koala *.art *.hires"),
                 ("Image Files", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"),
+                ("C64 Koala / Hi-Res Screens", "*.kla *.koa *.koala *.art *.hires"),
                 ("All Files", "*.*"),
             ],
         )
         if not chosen:
             return
+        chosen_p = Path(chosen)
+        if chosen_p.suffix.lower() in (".kla", ".koa", ".koala", ".art", ".hires"):
+            self.action_load_game_koala(path=chosen_p)
+            return
         try:
-            self.import_image_bytes(Path(chosen).read_bytes(), source_label=Path(chosen).name)
+            self.import_image_bytes(chosen_p.read_bytes(), source_label=chosen_p.name)
         except Exception as exc:
             msg = f"✗ Image import failed: {exc}"
             if self.import_status_lbl:
@@ -2489,16 +2612,190 @@ class SpriteStudioWindow:
 
         self.discovered_groups = list(groups)
         self._render_discovered_groups()
+        koalas = self.refresh_game_koala_detection(folder=folder)
         total_frames = sum(g.frame_count for g in self.discovered_groups)
+        koala_note = f" • Auto-detected Koala: {koalas[0].name}" if koalas else ""
         msg = (
-            f"✓ Found {len(self.discovered_groups)} sprite group(s) ({total_frames} total frames). Click any group to load."
+            f"✓ Found {len(self.discovered_groups)} sprite group(s) ({total_frames} total frames){koala_note}. Click any group to load."
             if self.discovered_groups
-            else "No 64-byte sprites found in current editor/project. Use 'Scan Folder...' to pick a game folder."
+            else (
+                f"No 64-byte sprites found, but detected Koala screen: {koalas[0].name}."
+                if koalas
+                else "No 64-byte sprites found in current editor/project. Use 'Scan Folder...' to pick a game folder."
+            )
         )
         if self.game_status_lbl is not None and self.game_status_lbl.winfo_exists():
             self.game_status_lbl.configure(text=msg)
         self._set_status(msg)
         return self.discovered_groups
+
+    # -------------------------------------------------------------------------
+    # Game Koala Screen Auto-Detection & Loading
+    # -------------------------------------------------------------------------
+
+    def _format_koala_display_label(self, path: Path) -> str:
+        loaded = getattr(self.parent, "loaded_file", None)
+        base_dir = self._last_scan_folder or (loaded.parent if isinstance(loaded, Path) else None)
+        if base_dir is not None:
+            try:
+                return path.resolve().relative_to(base_dir.resolve()).as_posix()
+            except ValueError:
+                pass
+        return f"{path.parent.name}/{path.name}" if path.parent.name else path.name
+
+    def _selected_detected_koala(self) -> Optional[Path]:
+        if self.game_koala_var is not None:
+            sel = self.game_koala_var.get().strip()
+            if sel in self._koala_display_to_path:
+                return self._koala_display_to_path[sel]
+        return self.detected_koala_paths[0] if self.detected_koala_paths else None
+
+    def refresh_game_koala_detection(
+        self,
+        folder: Optional[Path] = None,
+        *,
+        announce: bool = False,
+    ) -> List[Path]:
+        """Auto-detect Koala/Hi-Res load screens in the currently loaded game project."""
+        loaded = getattr(self.parent, "loaded_file", None)
+        scan_dir = folder or self._last_scan_folder
+        found = discover_game_load_screens(loaded_file=loaded, project_dir=scan_dir)
+        self.detected_koala_paths = list(found)
+        self._koala_display_to_path.clear()
+
+        labels: List[str] = []
+        for p in found:
+            lbl = self._format_koala_display_label(p)
+            if lbl in self._koala_display_to_path:
+                lbl = str(p)
+            self._koala_display_to_path[lbl] = p
+            labels.append(lbl)
+
+        if self.game_koala_combo is not None and self.game_koala_combo.winfo_exists():
+            vals = labels if labels else ["(None detected)"]
+            try:
+                self.game_koala_combo.configure(values=vals)
+            except Exception:
+                pass
+        if self.game_koala_var is not None:
+            self.game_koala_var.set(labels[0] if labels else "(None detected)")
+
+        if found:
+            first_lbl = labels[0]
+            extra = f" (+{len(found) - 1} more)" if len(found) > 1 else ""
+            lbl_txt = f"✓ Auto-detected: {first_lbl}{extra}"
+            btn_txt = f"Load Koala ({found[0].name})"
+        else:
+            lbl_txt = "No Koala screen detected in loaded game. Click Load Game Koala to browse."
+            btn_txt = "Load Game Koala..."
+
+        if self.game_koala_lbl is not None and self.game_koala_lbl.winfo_exists():
+            self.game_koala_lbl.configure(text=lbl_txt)
+        if self.load_game_koala_btn is not None and self.load_game_koala_btn.winfo_exists():
+            try:
+                self.load_game_koala_btn.configure(text=btn_txt)
+            except Exception:
+                pass
+        if self.import_koala_btn is not None and self.import_koala_btn.winfo_exists():
+            try:
+                self.import_koala_btn.configure(text=btn_txt)
+            except Exception:
+                pass
+        if self.open_koala_editor_btn is not None and self.open_koala_editor_btn.winfo_exists():
+            try:
+                self.open_koala_editor_btn.configure(state=tk.NORMAL if found else tk.DISABLED)
+            except Exception:
+                pass
+
+        if announce:
+            self._set_status(
+                f"✓ Auto-detected {len(found)} game Koala screen(s): {labels[0]}"
+                if found
+                else "No Koala (.kla/.koa/.art) screen found in the currently loaded game."
+            )
+        return found
+
+    def action_load_game_koala(self, path: Optional[Path] = None) -> bool:
+        """Load the auto-detected (or selected) game Koala screen directly into Sprite Studio."""
+        target = Path(path) if path is not None else self._selected_detected_koala()
+        if target is None or not target.is_file():
+            detected = self.refresh_game_koala_detection()
+            target = detected[0] if detected else None
+
+        if target is None:
+            loaded = getattr(self.parent, "loaded_file", None)
+            init_dir = str(loaded.parent) if (loaded is not None and loaded.parent.is_dir()) else None
+            chosen = filedialog.askopenfilename(
+                parent=self.win,
+                title="Select Game Koala / Hi-Res Load Screen",
+                initialdir=init_dir,
+                filetypes=[
+                    ("C64 Load Screens (*.kla *.koa *.art *.py *.asm)", "*.kla *.koa *.koala *.art *.hires *.py *.asm"),
+                    ("Koala Painter (*.kla *.koa)", "*.kla *.koa *.koala"),
+                    ("All Files", "*.*"),
+                ],
+            )
+            if not chosen:
+                return False
+            target = Path(chosen)
+
+        try:
+            res = import_c64_load_screen(target)
+            if res.preview_image is None:
+                raise RuntimeError("Decoded Koala screen has no preview image.")
+            buf = io.BytesIO()
+            res.preview_image.save(buf, format="PNG")
+            self.switch_right_tab("import")
+            count = self.import_image_bytes(buf.getvalue(), source_label=f"Game Koala ({target.name})")
+            self._loaded_koala_path = target
+            if self.project.name == "c64_logo" and target.stem:
+                clean_name = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in target.stem).strip("_")
+                if clean_name:
+                    self.project.name = clean_name
+                    if self.name_var is not None:
+                        self.name_var.set(clean_name)
+                    self._refresh_code_preview()
+            msg = (
+                f"✓ Loaded game Koala screen '{target.name}' ({res.mode.upper()} {res.width}x{res.height}) "
+                f"into Sprite Studio ({count} frame{'s' if count != 1 else ''})."
+            )
+            if self.game_koala_lbl is not None and self.game_koala_lbl.winfo_exists():
+                self.game_koala_lbl.configure(text=f"✓ Loaded: {self._format_koala_display_label(target)}")
+            if self.import_status_lbl is not None and self.import_status_lbl.winfo_exists():
+                self.import_status_lbl.configure(text=msg)
+            self._set_status(msg)
+            return count > 0
+        except Exception as exc:
+            msg = f"✗ Could not load game Koala screen '{target.name}': {exc}"
+            if self.import_status_lbl is not None and self.import_status_lbl.winfo_exists():
+                self.import_status_lbl.configure(text=msg)
+            self._set_status(msg)
+            return False
+
+    def action_open_koala_in_load_screen_studio(self, path: Optional[Path] = None) -> bool:
+        """Open the detected game Koala screen full-size (160x200 / 320x200) in Load Screen Studio."""
+        target = Path(path) if path is not None else (self._loaded_koala_path or self._selected_detected_koala())
+        if target is None or not target.is_file():
+            detected = self.refresh_game_koala_detection()
+            target = detected[0] if detected else None
+        if target is None:
+            self._set_status("No Koala screen detected to open in Load Screen Studio.")
+            return False
+        opener = getattr(self.parent, "action_open_load_screen_studio", None)
+        if opener is None:
+            self._set_status("Load Screen Studio is unavailable from this host.")
+            return False
+        opener()
+        ls_win = getattr(self.parent, "_load_screen_studio_window", None)
+        if ls_win is not None and hasattr(ls_win, "load_imported_c64_screen"):
+            try:
+                ls_win.load_imported_c64_screen(target)
+                self._set_status(f"✓ Opened '{target.name}' full-screen in Load Screen Studio.")
+                return True
+            except Exception as exc:
+                self._set_status(f"✗ Could not open '{target.name}' in Load Screen Studio: {exc}")
+                return False
+        return False
 
     def action_scan_folder_dialog(self) -> None:
         init_dir = str(self._last_scan_folder or Path.cwd())

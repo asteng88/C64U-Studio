@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -191,11 +194,20 @@ def build_studio(py_exe: str, dist_root: Path) -> None:
 
     # Sanity-verify that the vendored ModernTtk icon atlas was bundled into the output
     if IS_MAC:
-        atlas_out = dist_root / "C64U-Studio.app" / "Contents" / "Frameworks" / "c64u_studio" / "_vendor" / "modernttk" / "_icon_atlas.bin"
+        app_root = dist_root / "C64U-Studio.app" / "Contents"
+        atlas_candidates = (
+            app_root / "Frameworks" / "c64u_studio" / "_vendor" / "modernttk" / "_icon_atlas.bin",
+            app_root / "Resources" / "c64u_studio" / "_vendor" / "modernttk" / "_icon_atlas.bin",
+            app_root / "MacOS" / "_internal" / "c64u_studio" / "_vendor" / "modernttk" / "_icon_atlas.bin",
+        )
+        if not any(p.is_file() for p in atlas_candidates):
+            raise RuntimeError(
+                f"Post-build check failed: bundled ModernTtk icon atlas missing in {app_root}"
+            )
     else:
         atlas_out = dist_root / "C64U-Studio" / "_internal" / "c64u_studio" / "_vendor" / "modernttk" / "_icon_atlas.bin"
-    if not atlas_out.is_file():
-        raise RuntimeError(f"Post-build check failed: bundled ModernTtk icon atlas missing at {atlas_out}")
+        if not atlas_out.is_file():
+            raise RuntimeError(f"Post-build check failed: bundled ModernTtk icon atlas missing at {atlas_out}")
 
 
 def build_setup(py_exe: str, app_dist_dir: Path) -> None:
@@ -310,6 +322,130 @@ def copy_runtime_folders(app_dist_dir: Path) -> None:
         _write_linux_desktop_entry(app_dist_dir)
 
 
+def _detect_arch_tag() -> str:
+    mach = platform.machine().lower()
+    return "arm64" if mach in ("arm64", "aarch64") else "x64"
+
+
+def _read_version_tag(override: str = "") -> str:
+    if override.strip():
+        return override.strip().lstrip("vV")
+    if VERSION_FILE.is_file():
+        v = VERSION_FILE.read_text(encoding="utf-8").strip().lstrip("vV")
+        if v:
+            return v
+    return "0.0.0"
+
+
+def _zip_directory(src_dir: Path, dest_zip: Path) -> None:
+    """Create a zip archive containing `src_dir` as its top-level folder (preserving POSIX modes/symlinks)."""
+    dest_zip.parent.mkdir(parents=True, exist_ok=True)
+    if dest_zip.exists():
+        dest_zip.unlink()
+    if IS_MAC and shutil.which("ditto"):
+        _run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(src_dir), str(dest_zip)])
+        return
+    base = src_dir.parent
+    with zipfile.ZipFile(dest_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for item in sorted(src_dir.rglob("*")):
+            arcname = item.relative_to(base).as_posix()
+            if item.is_symlink():
+                zi = zipfile.ZipInfo(arcname)
+                zi.create_system = 3
+                zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(zi, os.readlink(item))
+            elif item.is_file():
+                zf.write(item, arcname)
+
+
+def _create_macos_dmg(app_bundle: Path, dest_dmg: Path, volume_name: str = "C64U Studio") -> None:
+    """Create a compressed drag-to-Applications `.dmg` disk image on macOS."""
+    if not IS_MAC or not shutil.which("hdiutil"):
+        return
+    dest_dmg.parent.mkdir(parents=True, exist_ok=True)
+    if dest_dmg.exists():
+        dest_dmg.unlink()
+    staging = WORK_ROOT / "dmg_staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True, exist_ok=True)
+    _run(["ditto", str(app_bundle), str(staging / app_bundle.name)])
+    apps_link = staging / "Applications"
+    if not apps_link.exists():
+        apps_link.symlink_to("/Applications")
+    _run([
+        "hdiutil",
+        "create",
+        "-volname",
+        volume_name,
+        "-srcfolder",
+        str(staging),
+        "-ov",
+        "-format",
+        "UDZO",
+        str(dest_dmg),
+    ])
+
+
+def package_release_artifacts(
+    dist_root: Path,
+    release_dir: Path,
+    *,
+    version: str,
+    arch: str,
+    include_studio: bool = True,
+    include_installer: bool = True,
+) -> list[Path]:
+    """Package built executables into versioned release archives matching `install_c64u_studio.py`."""
+    release_dir.mkdir(parents=True, exist_ok=True)
+    produced: list[Path] = []
+    vtag = f"v{version}"
+
+    if IS_WIN:
+        if include_studio and (dist_root / "C64U-Studio").is_dir():
+            out_zip = release_dir / f"C64U-Studio-{vtag}-windows-{arch}.zip"
+            _zip_directory(dist_root / "C64U-Studio", out_zip)
+            produced.append(out_zip)
+        if include_installer and (dist_root / "C64U-Studio-Installer.exe").is_file():
+            out_inst = release_dir / f"C64U-Studio-Installer-{vtag}-windows-{arch}.exe"
+            shutil.copy2(dist_root / "C64U-Studio-Installer.exe", out_inst)
+            produced.append(out_inst)
+    elif IS_LINUX:
+        if include_studio and (dist_root / "C64U-Studio").is_dir():
+            out_tgz = release_dir / f"C64U-Studio-{vtag}-linux-{arch}.tar.gz"
+            with tarfile.open(out_tgz, "w:gz") as tf:
+                tf.add(dist_root / "C64U-Studio", arcname="C64U-Studio")
+            produced.append(out_tgz)
+        if include_installer and (dist_root / "C64U-Studio-Installer").is_file():
+            out_inst = release_dir / f"C64U-Studio-Installer-{vtag}-linux-{arch}"
+            shutil.copy2(dist_root / "C64U-Studio-Installer", out_inst)
+            out_inst.chmod(out_inst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            produced.append(out_inst)
+    elif IS_MAC:
+        app_bundle = dist_root / "C64U-Studio.app"
+        if include_studio and app_bundle.is_dir():
+            out_zip = release_dir / f"C64U-Studio-{vtag}-macos-{arch}.zip"
+            _zip_directory(app_bundle, out_zip)
+            produced.append(out_zip)
+            out_dmg = release_dir / f"C64U-Studio-{vtag}-macos-{arch}.dmg"
+            _create_macos_dmg(app_bundle, out_dmg, volume_name=f"C64U Studio {vtag}")
+            if out_dmg.is_file():
+                produced.append(out_dmg)
+        inst_app = dist_root / "C64U-Studio-Installer.app"
+        inst_bin = dist_root / "C64U-Studio-Installer"
+        if include_installer and inst_app.is_dir():
+            out_inst_zip = release_dir / f"C64U-Studio-Installer-{vtag}-macos-{arch}.zip"
+            _zip_directory(inst_app, out_inst_zip)
+            produced.append(out_inst_zip)
+        elif include_installer and inst_bin.is_file():
+            out_inst = release_dir / f"C64U-Studio-Installer-{vtag}-macos-{arch}"
+            shutil.copy2(inst_bin, out_inst)
+            out_inst.chmod(out_inst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            produced.append(out_inst)
+
+    return produced
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build C64U Studio and Setup executables for Windows, Linux, or macOS")
     ap.add_argument("--skip-studio", action="store_true", help="Skip building C64U-Studio executable")
@@ -321,10 +457,28 @@ def main() -> None:
         default=DEFAULT_DIST_ROOT,
         help=f"Output distribution root directory (default: {DEFAULT_DIST_ROOT})",
     )
+    ap.add_argument(
+        "--package-release",
+        action="store_true",
+        help="Also package versioned release archives (.zip/.tar.gz/.dmg/installer) into --release-dir",
+    )
+    ap.add_argument(
+        "--release-dir",
+        type=Path,
+        default=REPO_ROOT / "dist" / "release",
+        help="Output folder for packaged release archives (used with --package-release)",
+    )
+    ap.add_argument("--version", default="", help="Version string for release archive filenames (defaults to VERSION)")
+    ap.add_argument("--arch", default="", help="Architecture tag override (x64 or arm64)")
     args = ap.parse_args()
 
     dist_root = args.dist_dir.resolve()
-    app_dist_dir = dist_root / "C64U-Studio"
+    # On macOS, bundle runtime files & Setup right inside C64U-Studio.app/Contents/Resources so .app is self-contained!
+    app_dist_dir = (
+        dist_root / "C64U-Studio.app" / "Contents" / "Resources"
+        if IS_MAC
+        else dist_root / "C64U-Studio"
+    )
 
     py_exe = sys.executable
     if not args.skip_studio:
@@ -339,11 +493,28 @@ def main() -> None:
     print(f"\nBuild complete ({PLATFORM_TAG}):")
     if IS_MAC:
         print(f"  IDE:       {dist_root / 'C64U-Studio.app'}")
+        print(f"  Resources: {app_dist_dir}")
     else:
         print(f"  IDE:       {app_dist_dir / ('C64U-Studio' + exe_suffix)}")
     print(f"  Setup:     {app_dist_dir / ('C64U-Studio-Setup' + exe_suffix)}")
     if not args.skip_installer:
-        print(f"  Installer: {dist_root / ('C64U-Studio-Installer' + exe_suffix)}")
+        inst_out = (dist_root / "C64U-Studio-Installer.app") if IS_MAC else (dist_root / ("C64U-Studio-Installer" + exe_suffix))
+        print(f"  Installer: {inst_out}")
+
+    if args.package_release:
+        ver = _read_version_tag(args.version)
+        arch = args.arch.strip() or _detect_arch_tag()
+        artifacts = package_release_artifacts(
+            dist_root,
+            args.release_dir.resolve(),
+            version=ver,
+            arch=arch,
+            include_studio=not args.skip_studio,
+            include_installer=not args.skip_installer,
+        )
+        print("\nPackaged release artifacts:")
+        for p in artifacts:
+            print(f"  - {p} ({p.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":
