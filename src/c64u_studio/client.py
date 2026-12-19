@@ -232,17 +232,104 @@ class C64UClient:
             headers["X-Password"] = self.password
         return headers
 
-    def get_info(self) -> Dict[str, Any]:
-        """Fetch device information, firmware version, and hardware status."""
+    def _new_http_client(self, *, timeout: Optional[float] = None) -> httpx.Client:
+        """Create a direct-LAN IPv4-preferred HTTP client tuned for the C64U's embedded lwIP server.
+
+        - ``trust_env=False`` prevents OS/VPN HTTP proxies from hijacking local LAN/mDNS traffic.
+        - ``Connection: close`` ensures the C64U immediately frees its limited lwIP TCP sockets.
+        - ``local_address="0.0.0.0"`` forces IPv4 so mDNS (``c64u.local``) doesn't stall on IPv6 AAAA queries.
+        """
+        eff_timeout = self.timeout if timeout is None else timeout
+        kwargs: Dict[str, Any] = {
+            "timeout": eff_timeout,
+            "trust_env": False,
+            "headers": {"Connection": "close"},
+        }
+        # Only force IPv4 transport when host isn't an IPv6 literal and httpx.Client hasn't been mocked
+        if ":" not in (self.host or "") and isinstance(httpx.Client, type):
+            try:
+                kwargs["transport"] = httpx.HTTPTransport(local_address="0.0.0.0")
+            except Exception:
+                pass
         try:
-            with httpx.Client(timeout=self.timeout) as client:
-                res = client.get(f"{self.base_url}/info", headers=self._headers())
-                if res.status_code == 200:
-                    return res.json()
-                # Fallback to /about endpoint if /info is not present on older firmware
-                about_res = client.get(f"{self.base_url}/about", headers=self._headers())
-                about_res.raise_for_status()
-                return about_res.json()
+            return httpx.Client(**kwargs)
+        except TypeError:
+            return httpx.Client(timeout=eff_timeout)
+
+    def _run_with_retry(
+        self,
+        op: Any,
+        *,
+        retries: int = 2,
+        retry_delay: float = 0.25,
+    ) -> Any:
+        """Execute a C64U HTTP operation with bounded retry on transient LAN/Wi-Fi/lwIP hiccups."""
+        transient_types = (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.ReadTimeout,
+            httpx.WriteTimeout,
+            httpx.PoolTimeout,
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+            httpx.WriteError,
+            OSError,
+        )
+        last_exc: Optional[Exception] = None
+        attempts = max(1, int(retries) + 1)
+        for attempt in range(attempts):
+            try:
+                return op()
+            except C64UClientError:
+                raise
+            except transient_types as exc:
+                last_exc = exc
+                if attempt + 1 < attempts:
+                    time.sleep(retry_delay * (attempt + 1))
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise C64UClientError("C64U request failed unexpectedly")
+
+    @staticmethod
+    def _safe_json(res: httpx.Response) -> Dict[str, Any]:
+        """Parse a C64U JSON response, falling back gracefully on empty or plain-text HTTP 200 bodies."""
+        if not res.content:
+            return {"status": "ok"}
+        try:
+            data = res.json()
+            return data if isinstance(data, dict) else {"value": data}
+        except Exception:
+            txt = (res.text or "").strip()
+            return {"version": txt or "ONLINE", "raw": txt}
+
+    def get_info(self) -> Dict[str, Any]:
+        """Fetch device information, firmware version, and hardware status (with retries & endpoint fallbacks)."""
+        def _attempt() -> Dict[str, Any]:
+            last_res: Optional[httpx.Response] = None
+            for ep in ("/info", "/version", "/about"):
+                with self._new_http_client() as client:
+                    res = client.get(f"{self.base_url}{ep}", headers=self._headers())
+                    last_res = res
+                    if res.status_code in (401, 403):
+                        raise C64UClientError(
+                            f"Authentication required by C64U at {self.base_url} (HTTP {res.status_code}) — "
+                            "verify Network Password in Settings (Ctrl+,)."
+                        )
+                    if res.status_code == 200:
+                        return self._safe_json(res)
+                    if res.status_code in (404, 405, 501):
+                        continue
+                    res.raise_for_status()
+            if last_res is not None:
+                last_res.raise_for_status()
+            raise C64UClientError(f"No supported info endpoint responded at {self.base_url}")
+
+        try:
+            return self._run_with_retry(_attempt, retries=2, retry_delay=0.25)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to connect to C64U at {self.base_url}: {e}") from e
 
@@ -260,11 +347,17 @@ class C64UClient:
         """
         data = prg.read_bytes() if isinstance(prg, Path) else (Path(prg).read_bytes() if isinstance(prg, str) else prg)
         url = f"{self.base_url}/runners:run_prg"
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> Dict[str, Any]:
+            with self._new_http_client() as client:
                 res = client.post(url, content=data, headers=self._headers())
                 res.raise_for_status()
-                return res.json() if res.content else {"status": "success", "bytes_sent": len(data)}
+                return self._safe_json(res) if res.content else {"status": "success", "bytes_sent": len(data)}
+
+        try:
+            return self._run_with_retry(_do, retries=1)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to DMA run PRG: {e}") from e
 
@@ -272,11 +365,17 @@ class C64UClient:
         """DMA load a .prg into memory at its start address without automatic execution."""
         data = prg.read_bytes() if isinstance(prg, Path) else (Path(prg).read_bytes() if isinstance(prg, str) else prg)
         url = f"{self.base_url}/runners:load_prg"
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> Dict[str, Any]:
+            with self._new_http_client() as client:
                 res = client.post(url, content=data, headers=self._headers())
                 res.raise_for_status()
-                return res.json() if res.content else {"status": "success", "bytes_sent": len(data)}
+                return self._safe_json(res) if res.content else {"status": "success", "bytes_sent": len(data)}
+
+        try:
+            return self._run_with_retry(_do, retries=1)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to DMA load PRG: {e}") from e
 
@@ -284,11 +383,17 @@ class C64UClient:
         """Upload and execute a Cartridge image (.crt)."""
         data = crt.read_bytes() if isinstance(crt, Path) else (Path(crt).read_bytes() if isinstance(crt, str) else crt)
         url = f"{self.base_url}/runners:run_crt"
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> Dict[str, Any]:
+            with self._new_http_client() as client:
                 res = client.post(url, content=data, headers=self._headers())
                 res.raise_for_status()
-                return res.json() if res.content else {"status": "success", "bytes_sent": len(data)}
+                return self._safe_json(res) if res.content else {"status": "success", "bytes_sent": len(data)}
+
+        try:
+            return self._run_with_retry(_do, retries=1)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to run Cartridge: {e}") from e
 
@@ -327,17 +432,21 @@ class C64UClient:
         )
         params = {"songnr": str(song)} if song is not None else None
         url = f"{self.base_url}/runners:sidplay"
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> Dict[str, Any]:
+            with self._new_http_client() as client:
                 res = client.post(url, content=data, params=params, headers=headers)
                 res.raise_for_status()
-                result = res.json() if res.content else {"status": "success"}
+                result = self._safe_json(res) if res.content else {"status": "success"}
                 errors = result.get("errors", []) if isinstance(result, dict) else []
                 if errors:
                     raise C64UClientError("; ".join(str(error) for error in errors))
                 if isinstance(result, dict):
                     result.setdefault("bytes_sent", len(data))
                 return result
+
+        try:
+            return self._run_with_retry(_do, retries=1)
         except C64UClientError:
             raise
         except Exception as e:
@@ -353,8 +462,9 @@ class C64UClient:
         """
         params = {"address": f"{address:04X}", "length": str(length)}
         headers = self._headers()
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> bytes:
+            with self._new_http_client() as client:
                 # Official Ultimate 64 endpoint: /machine:readmem (without underscore)
                 url = f"{self.base_url}/machine:readmem"
                 res = client.get(url, params=params, headers=headers)
@@ -364,6 +474,11 @@ class C64UClient:
                 res.raise_for_status()
                 # API returns raw binary data
                 return res.content
+
+        try:
+            return self._run_with_retry(_do, retries=1)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to read memory at ${address:04X}: {e}") from e
 
@@ -385,15 +500,21 @@ class C64UClient:
         chunk_size = 64
         headers = self._headers()
         try:
-            with httpx.Client(timeout=self.timeout) as client:
-                url = f"{self.base_url}/machine:writemem"
-                for offset in range(0, len(payload), chunk_size):
-                    chunk = payload[offset : offset + chunk_size]
-                    cur_addr = address + offset
-                    params = {"address": f"{cur_addr:04X}", "data": chunk.hex()}
-                    res = client.put(url, params=params, headers=headers)
-                    res.raise_for_status()
-                return {"status": "success", "bytes_written": len(payload)}
+            url = f"{self.base_url}/machine:writemem"
+            for offset in range(0, len(payload), chunk_size):
+                chunk = payload[offset : offset + chunk_size]
+                cur_addr = address + offset
+                params = {"address": f"{cur_addr:04X}", "data": chunk.hex()}
+
+                def _put(p: Dict[str, str] = params) -> None:
+                    with self._new_http_client() as client:
+                        res = client.put(url, params=p, headers=headers)
+                        res.raise_for_status()
+
+                self._run_with_retry(_put, retries=1)
+            return {"status": "success", "bytes_written": len(payload)}
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to write memory at ${address:04X}: {e}") from e
 
@@ -401,33 +522,51 @@ class C64UClient:
         """Reset or reboot the C64 machine."""
         endpoint = "reboot" if reboot else "reset"
         url = f"{self.base_url}/machine:{endpoint}"
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> Dict[str, Any]:
+            with self._new_http_client() as client:
                 res = client.put(url, headers=self._headers())
                 res.raise_for_status()
                 return {"status": "success", "action": endpoint}
+
+        try:
+            return self._run_with_retry(_do, retries=1)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to {endpoint} machine: {e}") from e
 
     def pause(self) -> Dict[str, Any]:
         """Pause the 6510 CPU via DMA."""
         url = f"{self.base_url}/machine:pause"
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> Dict[str, Any]:
+            with self._new_http_client() as client:
                 res = client.put(url, headers=self._headers())
                 res.raise_for_status()
                 return {"status": "paused"}
+
+        try:
+            return self._run_with_retry(_do, retries=1)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to pause machine: {e}") from e
 
     def resume(self) -> Dict[str, Any]:
         """Resume the 6510 CPU from paused state."""
         url = f"{self.base_url}/machine:resume"
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
+
+        def _do() -> Dict[str, Any]:
+            with self._new_http_client() as client:
                 res = client.put(url, headers=self._headers())
                 res.raise_for_status()
                 return {"status": "resumed"}
+
+        try:
+            return self._run_with_retry(_do, retries=1)
+        except C64UClientError:
+            raise
         except Exception as e:
             raise C64UClientError(f"Failed to resume machine: {e}") from e
 

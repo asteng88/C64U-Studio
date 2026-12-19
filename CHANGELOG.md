@@ -4,6 +4,25 @@ All notable changes to **C64U Studio** are documented in this file.
 
 ---
 
+## [0.3.6] — 2026-12-19 — Batteries-Included 3-OS Toolchains, macOS Fixes & Rock-Solid C64U Networking
+
+### Highlights & Fixes
+- **Batteries-Included 3-OS Release Bundles (Zero Extra Installs Required)**:
+  - Automated CI ([`.github/workflows/release.yml`](.github/workflows/release.yml)) now bundles **KickAssembler (`KickAss.jar`)**, a compact **`jlink` Java 21 JRE** (`tools/java/`), and the **native Oscar64 C/C++ compiler + C64 headers** (`tools/oscar64/`) directly inside all Windows, Linux, and macOS (`.app` / `.dmg`) releases, with symlink-safe staging in `build_exe.py`.
+  - Upgraded `env.py`, `compiler.py`, and `install_c64u_studio.py` to discover bundled JREs, Homebrew keg-only OpenJDK (`/opt/homebrew/opt/openjdk/bin/java`), macOS JVMs, `/opt/homebrew/bin/cl65`, and native `oscar64`, plus automatic portable Adoptium Temurin 21 JRE fallback and `cc65` in macOS Homebrew prerequisites.
+- **Reliable C64U Hardware Connections (Windows, Linux & macOS)**:
+  - Hardened `C64UClient` (`client.py`) with direct-LAN `trust_env=False` (bypassing OS/VPN proxies), IPv4-first `HTTPTransport(local_address="0.0.0.0")` (eliminating IPv6 `AAAA` mDNS stalls), `Connection: close` (preventing C64U lwIP socket exhaustion), automatic transient retries, `/v1/info` → `/v1/version` → `/v1/about` fallbacks, plain-text HTTP 200 resilience, and clear HTTP `401`/`403` password diagnostics.
+  - Raised `check_bridge_status()` timeout from `1.2 s` to `3.5 s`, eliminated duplicate startup pings, added a request sequence guard so stale timeouts never overwrite `ONLINE` status, and added `_mark_bridge_online()` on successful DMA runs.
+- **macOS BASIC 80% Build Stall & Read-Only `.app` Bundle Fix**:
+  - Fixed `OSError: Read-only file system` when compiling unsaved files from Finder-launched macOS `.app` bundles (`cwd == '/'`) by switching frozen macOS launches to `~/C64U-Studio`, resolving writable build output paths (`~/C64U-Studio/build/`), logging every BASIC build start, and guaranteeing `finish_progress()` runs on every error path.
+- **macOS `agy` Auto-Installation & Terminal Authentication Fix**:
+  - Sanitized PyInstaller `DYLD_*` / `PYTHONHOME` overrides and enriched macOS Finder `PATH` in `agy_cli.py`, added verified-TLS script download fallback + `xattr` quarantine removal + live Build Log/progress streaming during install.
+  - Replaced broken macOS `osascript` quotes (which also hit TCC Automation blocks) with an executable `.command` launcher opened via `open -a Terminal`, launching `agy login` directly from **Auth Terminal**.
+- **Streamlined IDE Action Toolbar**:
+  - Replaced the wide 5-language pill bar (`ASM | C | PY | BAS | SID`) with a compact `StudioCombobox` dropdown and removed the redundant `ASM` toggle switch on the toolbar row.
+
+---
+
 ## [0.3.5] — 2026-12-19 — Linux Editor Speedup, macOS SSL Bundle & Dark Mode Button Contrast
 
 ### Fixes & Performance

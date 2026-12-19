@@ -17,8 +17,10 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -811,13 +813,83 @@ class AgyCliConnector:
         else:
             candidates.extend(
                 [
-                    home / ".agy" / "bin" / "agy",
                     home / ".local" / "bin" / "agy",
-                    Path("/usr/local/bin/agy"),
+                    home / ".agy" / "bin" / "agy",
+                    home / ".antigravity" / "bin" / "agy",
                     Path("/opt/homebrew/bin/agy"),
+                    Path("/usr/local/bin/agy"),
+                    home / "Library" / "Application Support" / "agy" / "bin" / "agy",
+                    home / "Library" / "Application Support" / "Antigravity" / "bin" / "agy",
+                    Path("/Applications/Antigravity.app/Contents/Resources/app/bin/agy"),
+                    Path("/Applications/Antigravity.app/Contents/Resources/app/extensions/agy/bin/agy"),
+                    home / "Applications" / "Antigravity.app" / "Contents" / "Resources" / "app" / "bin" / "agy",
                 ]
             )
         return candidates
+
+    @staticmethod
+    def _clean_subprocess_env() -> Dict[str, str]:
+        """Return a sanitized environment for external CLI subprocesses.
+
+        Frozen macOS `.app` bundles launched via Finder inherit a minimal PATH
+        (`/usr/bin:/bin:/usr/sbin:/sbin`) and PyInstaller library/runtime overrides
+        (`DYLD_*`, `PYTHONHOME`, `PYTHONPATH`) that can break `/usr/bin/curl`,
+        `/usr/bin/shasum`, `bash`, `agy`, and `claude`.
+        """
+        env = dict(os.environ)
+        if os.name != "nt" or platform.system() == "Darwin":
+            for key in (
+                "DYLD_LIBRARY_PATH",
+                "DYLD_FRAMEWORK_PATH",
+                "DYLD_FALLBACK_LIBRARY_PATH",
+                "LD_LIBRARY_PATH",
+                "PYTHONHOME",
+                "PYTHONPATH",
+                "TCL_LIBRARY",
+                "TK_LIBRARY",
+                "_MEIPASS",
+                "_MEIPASS2",
+            ):
+                orig = env.get(f"{key}_ORIG")
+                if orig:
+                    env[key] = orig
+                else:
+                    env.pop(key, None)
+
+            home = Path.home()
+            extra_bins = [
+                str(home / ".local" / "bin"),
+                str(home / ".agy" / "bin"),
+                str(home / ".antigravity" / "bin"),
+                str(home / ".claude" / "local"),
+                "/opt/homebrew/bin",
+                "/opt/homebrew/sbin",
+                "/usr/local/bin",
+                "/usr/bin",
+                "/bin",
+                "/usr/sbin",
+                "/sbin",
+            ]
+            cur_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+            seen = set(cur_parts)
+            for b in extra_bins:
+                if b not in seen:
+                    cur_parts.append(b)
+                    seen.add(b)
+            env["PATH"] = os.pathsep.join(cur_parts)
+            env.setdefault("HOME", str(home))
+        return env
+
+    def _safe_terminal_cwd(self) -> Path:
+        """Return a writable workspace directory for interactive terminals (avoiding '/' or '.app' bundles)."""
+        ws = self.workspace_dir
+        ws_str = str(ws)
+        if ws.is_dir() and ws_str not in ("/", "") and ".app/" not in ws_str and not ws_str.endswith(".app"):
+            return ws
+        default_dir = Path.home() / "C64U-Studio"
+        if default_dir.is_dir():
+            return default_dir
+        return Path.home()
 
     def find_binary(self, provider: Optional[str] = None) -> Optional[Path]:
         """Auto-detect the CLI executable for `provider` ('agy' or 'claude')."""
@@ -849,6 +921,30 @@ class AgyCliConnector:
         for cand in cands:
             if cand.is_file():
                 return cand.resolve()
+
+        # On macOS GUI .app launches, Finder strips user shell profile PATH additions (~/.zshrc).
+        # Probe the user's login shell only when candidate paths weren't stubbed out in tests.
+        if cands and platform.system() == "Darwin":
+            clean_env = self._clean_subprocess_env()
+            for sh_exe in ("/bin/zsh", "/bin/bash"):
+                if not Path(sh_exe).is_file():
+                    continue
+                try:
+                    probe = subprocess.run(
+                        [sh_exe, "-lc", f"command -v {shlex.quote(prov)}"],
+                        capture_output=True,
+                        text=True,
+                        timeout=4.0,
+                        env=clean_env,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    hit = (probe.stdout or "").strip().splitlines()
+                    if probe.returncode == 0 and hit:
+                        p = Path(hit[-1].strip())
+                        if p.is_file():
+                            return p.resolve()
+                except Exception:
+                    continue
 
         return None
 
@@ -899,12 +995,15 @@ class AgyCliConnector:
 
         version_str: Optional[str] = None
         err_str: Optional[str] = None
+        clean_env = self._clean_subprocess_env()
         try:
             res = subprocess.run(
                 [str(bin_path), "--version"],
                 capture_output=True,
                 text=True,
                 timeout=6.0,
+                env=clean_env,
+                stdin=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
@@ -920,6 +1019,8 @@ class AgyCliConnector:
                     capture_output=True,
                     text=True,
                     timeout=6.0,
+                    env=clean_env,
+                    stdin=subprocess.DEVNULL,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 combined_mcp = (mcp_res.stdout or "") + (mcp_res.stderr or "")
@@ -972,6 +1073,8 @@ class AgyCliConnector:
                     capture_output=True,
                     text=True,
                     timeout=15.0,
+                    env=self._clean_subprocess_env(),
+                    stdin=subprocess.DEVNULL,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 parsed_models: List[Tuple[str, str]] = [("", "Default CLI Model")]
@@ -1010,6 +1113,8 @@ class AgyCliConnector:
                 capture_output=True,
                 text=True,
                 timeout=8.0,
+                env=self._clean_subprocess_env(),
+                stdin=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             help_text = (help_res.stdout or "") + "\n" + (help_res.stderr or "")
@@ -1045,6 +1150,28 @@ class AgyCliConnector:
             for prov_id, _ in AI_PROVIDERS
         }
 
+    @staticmethod
+    def _download_install_script_verified(url: str, dest: Path) -> bool:
+        """Download a Unix installer script using C64U Studio's verified SSL context (macOS fallback)."""
+        try:
+            import urllib.request
+
+            from .updater import _urlopen_verified
+
+            req = urllib.request.Request(url, headers={"User-Agent": "C64U-Studio-Installer"})
+            with _urlopen_verified(req, timeout=30.0) as resp:
+                data = resp.read()
+            if not data or len(data) < 64:
+                return False
+            dest.write_bytes(data)
+            try:
+                os.chmod(dest, 0o755)
+            except OSError:
+                pass
+            return True
+        except Exception:
+            return False
+
     def install_cli(
         self,
         progress_callback: Optional[Callable[[str], None]] = None,
@@ -1055,12 +1182,58 @@ class AgyCliConnector:
         disp_name = provider_display_name(prov)
         install_ps1, _ = install_commands_for_provider(prov)
         install_unix = CLAUDE_INSTALL_CMD_UNIX if prov == "claude" else INSTALL_CMD_UNIX
+        install_url_sh = CLAUDE_INSTALL_URL_SH if prov == "claude" else INSTALL_URL_SH
+        clean_env = self._clean_subprocess_env()
+        work_cwd = Path.home() if Path.home().is_dir() else self.workspace_dir
 
         def _emit(msg: str) -> None:
             if progress_callback:
                 progress_callback(msg)
 
-        if os.name == "nt":
+        def _run_installer_cmd(cmd: List[str]) -> Tuple[int, str]:
+            lines: List[str] = []
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=work_cwd,
+                    env=clean_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except Exception as exc:
+                return -1, str(exc)
+
+            def _drain() -> None:
+                if proc.stdout is None:
+                    return
+                for raw in proc.stdout:
+                    ln = raw.strip()
+                    if ln:
+                        lines.append(ln)
+                        _emit(ln)
+
+            reader = threading.Thread(target=_drain, daemon=True)
+            reader.start()
+            try:
+                rc = proc.wait(timeout=180.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                reader.join(timeout=2.0)
+                return -1, "Installer timed out after 180s."
+            reader.join(timeout=5.0)
+            return rc, "\n".join(lines[-8:])
+
+        is_win = os.name == "nt" and platform.system() != "Darwin"
+        if is_win:
             _emit(f"Running official Windows installer: {install_ps1}")
             ps_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
             cmd = [
@@ -1073,35 +1246,58 @@ class AgyCliConnector:
             ]
         else:
             _emit(f"Running official Unix installer: {install_unix}")
-            bash_exe = shutil.which("bash") or "/bin/bash"
-            cmd = [bash_exe, "-c", install_unix]
+            bash_exe = shutil.which("bash", path=clean_env.get("PATH")) or "/bin/bash"
+            cmd = [bash_exe, "-c", f"set -o pipefail; {install_unix}"]
 
         try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=180.0,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            if res.stdout:
-                for ln in res.stdout.strip().splitlines()[-6:]:
-                    _emit(ln)
+            rc, tail_out = _run_installer_cmd(cmd)
+
+            # On macOS / Unix, if `curl | bash` failed (e.g. curl proxy/TLS issue inside a frozen .app),
+            # fall back to downloading the script via Python's verified TLS bundle and running bash directly.
+            if not is_win and rc != 0:
+                _emit("Retrying installer download via verified TLS bundle...")
+                bash_exe = shutil.which("bash", path=clean_env.get("PATH")) or "/bin/bash"
+                with tempfile.TemporaryDirectory(prefix="c64u_cli_inst_") as tmp_dir:
+                    script_file = Path(tmp_dir) / f"install_{prov}.sh"
+                    if self._download_install_script_verified(install_url_sh, script_file):
+                        rc2, tail2 = _run_installer_cmd([bash_exe, str(script_file)])
+                        rc = rc2
+                        if tail2:
+                            tail_out = tail2
+
             st = self.detect_cli(fetch_models=True, provider=prov)
             if st.installed and st.binary_path:
+                # On macOS, ensure Gatekeeper quarantine flag is cleared on the newly installed binary.
+                if platform.system() == "Darwin":
+                    xattr_exe = shutil.which("xattr", path=clean_env.get("PATH")) or "/usr/bin/xattr"
+                    if Path(xattr_exe).is_file():
+                        try:
+                            subprocess.run(
+                                [xattr_exe, "-d", "com.apple.quarantine", str(st.binary_path)],
+                                capture_output=True,
+                                text=True,
+                                timeout=5.0,
+                                env=clean_env,
+                                stdin=subprocess.DEVNULL,
+                            )
+                        except Exception:
+                            pass
                 if prov == "agy":
                     try:
                         subprocess.run(
                             [str(st.binary_path), "install"],
                             capture_output=True,
                             text=True,
-                            timeout=15.0,
+                            timeout=20.0,
+                            cwd=work_cwd,
+                            env=clean_env,
+                            stdin=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                         )
                     except Exception:
                         pass
                 return True, f"Installed {disp_name} v{st.version or ''} at {st.binary_path}"
-            err_detail = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
+            err_detail = (tail_out or f"exit code {rc}").strip()
             return False, f"Installer finished without detecting {prov} binary: {err_detail}"
         except Exception as exc:
             return False, f"Automatic {disp_name} installation failed: {exc}"
@@ -1119,6 +1315,8 @@ class AgyCliConnector:
                 capture_output=True,
                 text=True,
                 timeout=120.0,
+                env=self._clean_subprocess_env(),
+                stdin=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             st = self.detect_cli(fetch_models=True, provider=prov)
@@ -1154,6 +1352,7 @@ class AgyCliConnector:
             if prov == "claude"
             else [[str(bin_path), "mcp", "remove", "c64u-studio"]]
         )
+        clean_env = self._clean_subprocess_env()
         for rm_cmd in rm_cmds:
             try:
                 subprocess.run(
@@ -1161,6 +1360,8 @@ class AgyCliConnector:
                     capture_output=True,
                     text=True,
                     timeout=8.0,
+                    env=clean_env,
+                    stdin=subprocess.DEVNULL,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
             except Exception:
@@ -1196,7 +1397,15 @@ class AgyCliConnector:
         elif venv_mcp.is_file():
             cmd = [str(bin_path), "mcp", "add", *scope_flags, *env_flags, "c64u-studio", "--", str(venv_mcp)]
         else:
-            py_exe = shutil.which("python") or "python"
+            py_exe = (
+                shutil.which("python", path=clean_env.get("PATH"))
+                if os.name == "nt"
+                else (
+                    shutil.which("python3", path=clean_env.get("PATH"))
+                    or shutil.which("python", path=clean_env.get("PATH"))
+                    or "python3"
+                )
+            ) or "python"
             cmd = [
                 str(bin_path),
                 "mcp",
@@ -1217,7 +1426,9 @@ class AgyCliConnector:
                 capture_output=True,
                 text=True,
                 timeout=15.0,
-                cwd=self.workspace_dir,
+                cwd=self._safe_terminal_cwd(),
+                env=clean_env,
+                stdin=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
@@ -1228,12 +1439,84 @@ class AgyCliConnector:
         except Exception as exc:
             return False, f"Failed to register MCP server with {prov}: {exc}"
 
+    def _write_macos_terminal_command_script(
+        self,
+        *,
+        prov: str,
+        disp_name: str,
+        bin_path: Path,
+        extra: Sequence[str],
+        target_cwd: Path,
+        auth_mode: bool = False,
+    ) -> Path:
+        """Write an executable `.command` launcher script for macOS Terminal.app.
+
+        Launching a `.command` file via `open -a Terminal <script>` works reliably inside
+        unsigned frozen macOS `.app` bundles without requiring TCC Automation permission
+        for AppleScript (`osascript`), brings Terminal to the foreground, and ensures
+        full user PATH + clean quoting even for paths containing spaces.
+        """
+        cache_dir = Path.home() / "Library" / "Caches" / "C64U-Studio"
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            cache_dir = Path(tempfile.gettempdir())
+        suffix = "auth" if auth_mode else "term"
+        script_path = cache_dir / f"c64u_studio_{prov}_{suffix}.command"
+
+        quoted_cmd = " ".join([shlex.quote(str(bin_path)), *[shlex.quote(a) for a in extra]])
+        quoted_cwd = shlex.quote(str(target_cwd))
+        heading = (
+            f"C64U Studio — {disp_name} ({prov}) Sign-In"
+            if auth_mode
+            else f"C64U Studio — {disp_name} ({prov}) Live Terminal"
+        )
+        lines = [
+            "#!/usr/bin/env bash",
+            "clear",
+            'export PATH="$HOME/.local/bin:$HOME/.agy/bin:$HOME/.antigravity/bin:$HOME/.claude/local:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"',
+            'echo "================================================================"',
+            f'echo "  {heading}"',
+            'echo "================================================================"',
+            f'echo "Workspace: {target_cwd}"',
+            f'echo "Binary   : {bin_path}"',
+            'echo ""',
+            f'cd {quoted_cwd} || cd "$HOME"',
+            quoted_cmd,
+            "status=$?",
+            'echo ""',
+            "if [ $status -eq 0 ]; then",
+            '  echo "[C64U Studio] Done! You can return to C64U Studio and click Re-Detect."',
+            "else",
+            f'  echo "[C64U Studio] {prov} exited with code $status."',
+            "fi",
+            'read -n 1 -s -r -p "Press any key to close this window..."',
+            'echo ""',
+        ]
+        script_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        os.chmod(script_path, 0o755)
+        if platform.system() == "Darwin":
+            xattr_exe = shutil.which("xattr") or "/usr/bin/xattr"
+            if Path(xattr_exe).is_file():
+                try:
+                    subprocess.run(
+                        [xattr_exe, "-d", "com.apple.quarantine", str(script_path)],
+                        capture_output=True,
+                        text=True,
+                        timeout=4.0,
+                        stdin=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    pass
+        return script_path
+
     def launch_interactive_terminal(
         self,
         initial_args: Optional[List[str]] = None,
         model: str = "",
         effort: str = "",
         provider: Optional[str] = None,
+        auth_mode: bool = False,
     ) -> Tuple[bool, str]:
         """Open `agy` or `claude` inside a visible OS terminal window rooted in the workspace."""
         prov = normalize_provider(provider or self.provider)
@@ -1242,15 +1525,64 @@ class AgyCliConnector:
         if not bin_path:
             return False, f"{disp_name} ({prov}) is not installed."
         extra: List[str] = []
-        eff = infer_effort_from_model(model) or effort.strip()
-        if model.strip():
-            extra.extend(["--model", model.strip()])
-        if eff:
-            extra.extend(["--effort", eff])
-        if initial_args:
-            extra.extend(initial_args)
+        if auth_mode and prov == "agy" and not initial_args:
+            extra.append("login")
+        else:
+            eff = infer_effort_from_model(model) or effort.strip()
+            if model.strip():
+                extra.extend(["--model", model.strip()])
+            if eff:
+                extra.extend(["--effort", eff])
+            if initial_args:
+                extra.extend(initial_args)
+
+        target_cwd = self._safe_terminal_cwd()
+        clean_env = self._clean_subprocess_env()
         try:
-            if os.name == "nt":
+            if platform.system() == "Darwin":
+                script_path = self._write_macos_terminal_command_script(
+                    prov=prov,
+                    disp_name=disp_name,
+                    bin_path=bin_path,
+                    extra=extra,
+                    target_cwd=target_cwd,
+                    auth_mode=auth_mode,
+                )
+                open_exe = shutil.which("open", path=clean_env.get("PATH")) or "/usr/bin/open"
+                open_res = subprocess.run(
+                    [open_exe, "-a", "Terminal", str(script_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10.0,
+                    env=clean_env,
+                    stdin=subprocess.DEVNULL,
+                )
+                if open_res.returncode != 0:
+                    # Properly escaped AppleScript fallback if `open -a Terminal` fails
+                    shell_cmd = " ".join(
+                        [f"cd {shlex.quote(str(target_cwd))}", "&&", shlex.quote(str(bin_path)), *[shlex.quote(a) for a in extra]]
+                    )
+                    as_escaped = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
+                    osa_exe = shutil.which("osascript", path=clean_env.get("PATH")) or "/usr/bin/osascript"
+                    osa_res = subprocess.run(
+                        [
+                            osa_exe,
+                            "-e",
+                            'tell application "Terminal" to activate',
+                            "-e",
+                            f'tell application "Terminal" to do script "{as_escaped}"',
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=10.0,
+                        env=clean_env,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    if osa_res.returncode != 0:
+                        err = (osa_res.stderr or open_res.stderr or "macOS blocked Terminal launch").strip()
+                        cmd_hint = " ".join([str(bin_path), *extra]).strip()
+                        return False, f"Could not open macOS Terminal ({err}). Run `{cmd_hint}` in Terminal."
+            elif os.name == "nt":
                 subprocess.Popen(
                     [
                         "cmd.exe",
@@ -1262,21 +1594,17 @@ class AgyCliConnector:
                         str(bin_path),
                         *extra,
                     ],
-                    cwd=self.workspace_dir,
+                    cwd=target_cwd,
                 )
-            elif platform.system() == "Darwin":
-                escaped = " ".join(
-                    [f'cd "{self.workspace_dir}" && "{bin_path}"', *[f'"{a}"' for a in extra]]
-                )
-                subprocess.Popen(["osascript", "-e", f'tell app "Terminal" to do script "{escaped}"'])
             else:
                 for term in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm"):
                     if shutil.which(term):
-                        subprocess.Popen([term, "-e", str(bin_path), *extra], cwd=self.workspace_dir)
+                        subprocess.Popen([term, "-e", str(bin_path), *extra], cwd=target_cwd, env=clean_env)
                         break
                 else:
                     return False, f"Run `{bin_path}` in your terminal to complete authentication."
-            return True, f"Launched interactive {disp_name} terminal ({bin_path.name})."
+            mode_lbl = "sign-in" if auth_mode else "interactive"
+            return True, f"Launched {mode_lbl} {disp_name} terminal ({bin_path.name})."
         except Exception as exc:
             return False, f"Could not open terminal window: {exc}"
 
@@ -1457,6 +1785,7 @@ class AgyCliConnector:
             proc = subprocess.Popen(
                 cmd,
                 cwd=effective_cwd,
+                env=self._clean_subprocess_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

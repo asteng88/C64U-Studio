@@ -1381,19 +1381,37 @@ class AgySetupModal:
             parent.notify(f"COPIED {provider_short_tag(self.provider)} INSTALL COMMAND TO CLIPBOARD")
 
         def do_install_or_update() -> None:
+            was_installed = bool(self.status.installed)
             btn_install.configure(state=tk.DISABLED, text="Working..." if ms.is_modern else "⏳ WORKING...")
             disp = provider_display_name(self.provider)
-            status_bar.configure(text=f"Checking/updating {disp} and refreshing available models... please wait.")
+            status_bar.configure(
+                text=f"{'Updating' if was_installed else 'Installing'} {disp} and refreshing available models... please wait."
+            )
+            prog_token = parent.start_progress(
+                f"{'Updating' if was_installed else 'Installing'} {disp}...",
+                mode="indeterminate",
+                bootstyle="info",
+            )
 
             def _worker() -> None:
                 prev_st = self.connector.last_statuses.get(self.provider)
-                if self.status.installed:
+                if was_installed:
                     ok, msg = self.connector.update_cli(provider=self.provider)
                 else:
+                    def _on_progress_line(line: str) -> None:
+                        def _ui_line() -> None:
+                            if dlg.winfo_exists():
+                                status_bar.configure(text=line)
+                            parent.update_progress(prog_token, message=f"Installing {disp}: {line[:70]}")
+                            parent._write_log(f"  [{provider_short_tag(self.provider)} INSTALL] {line}")
+
+                        if getattr(parent, "_in_mainloop", False):
+                            parent.root.after(0, _ui_line)
+                        else:
+                            _ui_line()
+
                     ok, msg = self.connector.install_cli(
-                        progress_callback=lambda m: parent.root.after(
-                            0, lambda line=m: status_bar.configure(text=line) if dlg.winfo_exists() else None
-                        ),
+                        progress_callback=_on_progress_line,
                         provider=self.provider,
                     )
                 # Always ensure available models are freshly queried after checking/updating the CLI
@@ -1402,11 +1420,17 @@ class AgySetupModal:
                     updated_st = self.connector.detect_cli(fetch_models=True, provider=self.provider)
 
                 def _done() -> None:
+                    parent.finish_progress(prog_token, success=ok)
                     parent._write_log(f"{'✓' if ok else '✗'} {disp}: {msg}")
-                    parent.notify(msg[:56].upper(), severity="information" if ok else "error")
+                    display_msg = (
+                        f"✓ {msg} — Click 'Auth Terminal' to sign in."
+                        if (ok and not was_installed)
+                        else msg
+                    )
+                    parent.notify(display_msg[:56].upper(), severity="information" if ok else "error")
                     if dlg.winfo_exists():
                         btn_install.configure(state=tk.NORMAL)
-                    _refresh_ui(msg, prefetched_status=updated_st)
+                    _refresh_ui(display_msg, prefetched_status=updated_st)
 
                 if getattr(parent, "_in_mainloop", False):
                     parent.root.after(0, _done)
@@ -1419,9 +1443,26 @@ class AgySetupModal:
                 _worker()
 
         def do_auth_terminal() -> None:
-            ok, msg = self.connector.launch_interactive_terminal(provider=self.provider)
-            status_bar.configure(text=msg)
-            parent._write_log(f"{'✓' if ok else 'ℹ'} {msg}")
+            ok, msg = self.connector.launch_interactive_terminal(
+                provider=self.provider,
+                auth_mode=True,
+            )
+            if ok:
+                ui_msg = f"✓ {msg} Complete sign-in in Terminal, then click 'Re-Detect'."
+            else:
+                ui_msg = f"✗ {msg}"
+                # Copy fallback command to clipboard so the user can paste straight into Terminal
+                bin_p = self.connector.find_binary(provider=self.provider)
+                if bin_p is not None:
+                    fallback_cmd = f'"{bin_p}" login' if self.provider == "agy" else f'"{bin_p}"'
+                    try:
+                        dlg.clipboard_clear()
+                        dlg.clipboard_append(fallback_cmd)
+                        ui_msg += " (Sign-in command copied to clipboard.)"
+                    except tk.TclError:
+                        pass
+            status_bar.configure(text=ui_msg)
+            parent._write_log(f"{'✓' if ok else '✗'} {ui_msg}")
 
         def do_link_mcp() -> None:
             ok, msg = self.connector.register_c64u_mcp(
@@ -2947,6 +2988,8 @@ class C64StudioApp:
         self.last_agy_result: Optional[AgyPromptResult] = None
         self.last_agy_code_block: Optional[ExtractedCodeBlock] = None
         self._last_agy_modal: Optional[AgySetupModal] = None
+        self._bridge_check_seq: int = 0
+        self._bridge_online: bool = False
         self._last_new_file_modal: Optional[NewFileModal] = None
         self._last_compile_error_modal: Optional[CompileErrorFixModal] = None
         self._last_game_gen_modal: Optional[GameAssetGenModal] = None
@@ -2991,6 +3034,7 @@ class C64StudioApp:
         self._modern_editor_menu = None
         self._modern_shell = None
         self._modern_main = None
+        self._modern_lang_combo = None
         self._modern_lang_seg = None
         self._modern_agy_mode_seg = None
         self._modern_asm_switch = None
@@ -3239,6 +3283,7 @@ class C64StudioApp:
         self._modern_editor_menu = None
         self._modern_shell = None
         self._modern_main = None
+        self._modern_lang_combo = None
         self._modern_lang_seg = None
         self._modern_agy_mode_seg = None
         self._modern_asm_switch = None
@@ -3481,7 +3526,7 @@ class C64StudioApp:
         self._modern_main = mtk.Frame(self._modern_shell, surface_role="bg")
         self._modern_main.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        # Single Consolidated Action Toolbar (Language Switcher + File Quick Pills + Build/Run + ASM Switch)
+        # Single Consolidated Action Toolbar (Language Dropdown + File Quick Pills + Build/Run)
         self.command_ribbon = mtk.Frame(self._modern_main, surface_role="surface_alt", padx=12, pady=6)
         self.command_ribbon.pack(fill=tk.X, padx=12, pady=(8, 6))
 
@@ -3491,31 +3536,43 @@ class C64StudioApp:
         self.ribbon_right = mtk.Frame(self.command_ribbon, surface_role="surface_alt")
         self.ribbon_right.pack(side=tk.RIGHT)
 
-        def _on_lang_seg(val: str) -> None:
-            low = val.lower()
-            self.action_select_language("basic" if low == "bas" else low)
+        self._lang_label_to_code = {
+            "ASM (6502)": "asm",
+            "C (Oscar64)": "c",
+            "Python": "py",
+            "BASIC V2": "basic",
+            "SID Music": "sid",
+        }
+        self._lang_code_to_label = {code: label for label, code in self._lang_label_to_code.items()}
 
-        self._modern_lang_seg = StudioSegmentedButton(
+        def _on_lang_combo(val: str) -> None:
+            code = self._lang_label_to_code.get(val, val.strip().lower())
+            if code == "bas":
+                code = "basic"
+            self.action_select_language(code)
+
+        self._modern_lang_combo = StudioCombobox(
             self._toolbar_left,
-            values=["ASM", "C", "PY", "BAS", "SID"],
-            default="PY",
-            pill=True,
-            bootstyle="primary",
+            values=list(self._lang_label_to_code.keys()),
+            command=_on_lang_combo,
+            width=124,
             height=30,
-            command=_on_lang_seg,
+            bootstyle="primary",
         )
-        self._modern_lang_seg.pack(side=tk.LEFT, padx=(0, 10))
+        self._modern_lang_combo.set("Python", notify=False)
+        self._modern_lang_combo.pack(side=tk.LEFT, padx=(0, 8))
+        mtk.Tooltip(self._modern_lang_combo, text="Select active C64 development language (ASM, C, Python, BASIC V2, or SID)")
 
         self.lang_buttons = {
-            "asm": SegmentItemHandle(self._modern_lang_seg, "ASM", lambda: self.action_select_language("asm")),
-            "c": SegmentItemHandle(self._modern_lang_seg, "C", lambda: self.action_select_language("c")),
-            "py": SegmentItemHandle(self._modern_lang_seg, "PY", lambda: self.action_select_language("py")),
+            "asm": SegmentItemHandle(self._modern_lang_combo, "ASM (6502)", lambda: self.action_select_language("asm")),
+            "c": SegmentItemHandle(self._modern_lang_combo, "C (Oscar64)", lambda: self.action_select_language("c")),
+            "py": SegmentItemHandle(self._modern_lang_combo, "Python", lambda: self.action_select_language("py")),
         }
         self.btn_lang_basic = SegmentItemHandle(
-            self._modern_lang_seg, "BAS", lambda: self.action_select_language("basic")
+            self._modern_lang_combo, "BASIC V2", lambda: self.action_select_language("basic")
         )
         self.btn_lang_sid = SegmentItemHandle(
-            self._modern_lang_seg, "SID", lambda: self.action_select_language("sid")
+            self._modern_lang_combo, "SID Music", lambda: self.action_select_language("sid")
         )
 
         self.quick_ribbon_buttons = []
@@ -3549,23 +3606,8 @@ class C64StudioApp:
         )
         self.mode_badge_lbl.pack(side=tk.LEFT, padx=(8, 0))
 
-        # Right side of consolidated action bar: ASM Switch + Format Pill + Build + Send C64U
-        self._modern_asm_switch_var = tk.BooleanVar(master=self.root, value=bool(self.asm_focus_mode))
-
-        def _on_asm_switch_toggle() -> None:
-            want = bool(self._modern_asm_switch_var.get()) if self._modern_asm_switch_var else False
-            if want != self.asm_focus_mode:
-                self.action_toggle_asm_focus()
-
-        self._modern_asm_switch = StudioSwitch(
-            self.ribbon_right,
-            text="ASM",
-            variable=self._modern_asm_switch_var,
-            bootstyle="primary",
-            command=_on_asm_switch_toggle,
-        )
-        self._modern_asm_switch.pack(side=tk.LEFT, padx=(0, 6))
-
+        # Right side of consolidated action bar: Format Pill + Build + Send C64U
+        # (Redundant ASM toggle switch removed — users pick directly from the 5-language dropdown; Ctrl+E still works.)
         self.btn_show_asm = StudioButton(
             self.ribbon_right,
             text="SHOW ASM [^E]",
@@ -3574,7 +3616,6 @@ class C64StudioApp:
             padx=8,
             command=self.action_toggle_asm_focus,
         )
-        # Keep ASM button synced & accessible without crowding the toolbar (Switch handles click!)
 
         self.btn_build_format = StudioButton(
             self.ribbon_right,
@@ -6715,19 +6756,20 @@ class C64StudioApp:
     def _update_language_button_styles(self) -> None:
         is_sid = self.file_kind in ("sid", "song")
         is_basic = self.file_mode == "basic"
-        if self._modern_lang_seg is not None:
+        if self._modern_lang_combo is not None:
             if is_sid:
-                lbl = "SID"
+                code = "sid"
             elif is_basic:
-                lbl = "BAS"
+                code = "basic"
             elif self.file_mode == "asm":
-                lbl = "ASM"
+                code = "asm"
             elif self.file_mode == "c":
-                lbl = "C"
+                code = "c"
             else:
-                lbl = "PY"
-            if self._modern_lang_seg.get() != lbl:
-                self._modern_lang_seg.set(lbl, notify=False)
+                code = "py"
+            lbl = self._lang_code_to_label.get(code, "Python")
+            if self._modern_lang_combo.get() != lbl:
+                self._modern_lang_combo.set(lbl, notify=False)
 
     def action_toggle_asm_focus(self) -> None:
         """Toggle between the primary coding editor (Python/C/Def) and the 6502 ASM view."""
@@ -7505,29 +7547,51 @@ class C64StudioApp:
     # Core Actions: Transpile, Assemble, DMA Run, Decompile, D64/TAP/SID
     # -----------------------------------------------------------------------
 
+    def _mark_bridge_online(self, version_label: Optional[str] = None) -> None:
+        """Immediately reflect a confirmed live C64U connection on the header status pill."""
+        self._bridge_online = True
+        if not self.root.winfo_exists() or not hasattr(self, "bridge_status_lbl"):
+            return
+        ver = version_label
+        if not ver and self.last_firmware_status is not None:
+            raw = self.last_firmware_status.raw_version
+            ver = raw if raw and raw != "UNKNOWN" else None
+        txt = f"● C64U: ONLINE ({ver})" if ver else f"● C64U: ONLINE ({self.client.host})"
+        try:
+            self.bridge_status_lbl.configure(text=txt, bootstyle="success-subtle-pill")
+        except tk.TclError:
+            pass
+
     def check_bridge_status(self, notify_user: bool = False) -> None:
-        """Poll C64U hardware reachability in a background thread."""
+        """Poll C64U hardware reachability in a background thread with stale-reply protection."""
+        self._bridge_check_seq = getattr(self, "_bridge_check_seq", 0) + 1
+        req_seq = self._bridge_check_seq
+        target_host = self.client.host
+        target_port = self.client.port
+        target_pw = self.client.password
+
         if self.root.winfo_exists():
             self.bridge_status_lbl.configure(
-                text=f"● C64U: PING ({self.client.host})...",
+                text=f"● C64U: PING ({target_host})...",
                 bootstyle="warning-subtle-pill",
             )
 
         def _worker():
             try:
                 quick = C64UClient(
-                    host=self.client.host,
-                    port=self.client.port,
-                    password=self.client.password,
-                    timeout=1.2,
+                    host=target_host,
+                    port=target_port,
+                    password=target_pw,
+                    timeout=3.5,
                 )
                 info = quick.get_info()
                 fw = check_firmware_version(info)
-                ver = fw.raw_version if fw.raw_version != "UNKNOWN" else info.get("version", "ONLINE")
+                ver = fw.raw_version if fw.raw_version != "UNKNOWN" else str(info.get("version") or "ONLINE")
 
                 def _ok():
-                    if not self.root.winfo_exists():
+                    if not self.root.winfo_exists() or req_seq != getattr(self, "_bridge_check_seq", req_seq):
                         return
+                    self._bridge_online = True
                     self.last_firmware_status = fw
                     if fw.is_below_recommended:
                         self.bridge_status_lbl.configure(
@@ -7543,7 +7607,7 @@ class C64StudioApp:
                             bootstyle="success-subtle-pill",
                         )
                         if notify_user:
-                            self._write_log(f"✓ C64U ONLINE: Version {ver} (http://{self.client.host}:{self.client.port})")
+                            self._write_log(f"✓ C64U ONLINE: Version {ver} (http://{target_host}:{target_port})")
                             self.notify(f"C64U ONLINE ({ver})")
 
                 try:
@@ -7551,16 +7615,29 @@ class C64StudioApp:
                 except (tk.TclError, RuntimeError):
                     pass
             except Exception as exc:
-                def _err(exc=exc):     # Python deletes `exc` when this except block ends
-                    if not self.root.winfo_exists():
+                err_str = str(exc)
+                is_auth_err = ("401" in err_str) or ("403" in err_str) or ("authentication required" in err_str.lower())
+
+                def _err(exc_txt: str = err_str, auth_err: bool = is_auth_err):
+                    if not self.root.winfo_exists() or req_seq != getattr(self, "_bridge_check_seq", req_seq):
                         return
-                    self.bridge_status_lbl.configure(
-                        text=f"○ C64U: OFFLINE ({self.client.host})",
-                        bootstyle="danger-subtle-pill",
-                    )
-                    if notify_user:
-                        self._write_log(f"✗ C64U OFFLINE at http://{self.client.host}:{self.client.port} ({exc})")
-                        self.notify(f"C64U OFFLINE ({self.client.host})", severity="warning")
+                    self._bridge_online = False
+                    if auth_err:
+                        self.bridge_status_lbl.configure(
+                            text=f"! C64U: AUTH REQ ({target_host})",
+                            bootstyle="warning-subtle-pill",
+                        )
+                        self._write_log(f"⚠ C64U at http://{target_host}:{target_port} requires Network Password (Settings Ctrl+,).")
+                        if notify_user:
+                            self.notify(f"C64U AUTH REQUIRED ({target_host})", severity="warning")
+                    else:
+                        self.bridge_status_lbl.configure(
+                            text=f"○ C64U: OFFLINE ({target_host})",
+                            bootstyle="danger-subtle-pill",
+                        )
+                        self._write_log(f"✗ C64U OFFLINE at http://{target_host}:{target_port} ({exc_txt})")
+                        if notify_user:
+                            self.notify(f"C64U OFFLINE ({target_host})", severity="warning")
 
                 try:
                     self.root.after(0, _err)
@@ -7571,10 +7648,10 @@ class C64StudioApp:
             threading.Thread(target=_worker, daemon=True).start()
         elif notify_user:
             self.bridge_status_lbl.configure(
-                text=f"● C64U: PING ({self.client.host})...",
+                text=f"● C64U: PING ({target_host})...",
                 bootstyle="warning-subtle-pill",
             )
-            self._write_log(f"Ping C64U at http://{self.client.host}:{self.client.port}...")
+            self._write_log(f"Ping C64U at http://{target_host}:{target_port}...")
 
     def action_transpile_code(self, silent: bool = False) -> bool:
         """Transpile Python (MOS 6502 Dialect) source into 6502 Assembly."""
@@ -8541,6 +8618,50 @@ class C64StudioApp:
         else:
             self._assemble_current(on_done, package_extra=package_extra)
 
+    @staticmethod
+    def _is_writable_dir(directory: Path) -> bool:
+        """Return True if ``directory`` exists (or can be created) and is writable, avoiding '/' and '.app' bundles."""
+        d_str = str(directory)
+        if d_str in ("/", "") or ".app/" in d_str or d_str.endswith(".app"):
+            return False
+        try:
+            if directory.is_dir():
+                return os.access(directory, os.W_OK)
+            parent = directory.parent
+            return parent.is_dir() and os.access(parent, os.W_OK)
+        except OSError:
+            return False
+
+    def _resolve_writable_output_prg(self, default_stem: str = "output") -> Path:
+        """Choose a writable destination `.prg` path (never failing on macOS read-only '/' or '.app' bundles)."""
+        if self.loaded_file is not None:
+            cand = self.loaded_file.with_suffix(".prg").resolve()
+            if self._is_writable_dir(cand.parent):
+                return cand
+            stem = self.loaded_file.stem or default_stem
+        else:
+            stem = default_stem
+            cwd = Path.cwd().resolve()
+            if self._is_writable_dir(cwd):
+                return cwd / f"{stem}.prg"
+
+        fallback_dir = Path.home() / "C64U-Studio" / "build"
+        try:
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            if os.access(fallback_dir, os.W_OK):
+                return (fallback_dir / f"{stem}.prg").resolve()
+        except OSError:
+            pass
+        tmp_build = Path(tempfile.gettempdir()) / "c64u_studio_build"
+        tmp_build.mkdir(parents=True, exist_ok=True)
+        return (tmp_build / f"{stem}.prg").resolve()
+
+    def _writable_temp_dir(self) -> Optional[str]:
+        """Return a writable sibling directory for temporary source files, or None to use system temp."""
+        if self.loaded_file is not None and self._is_writable_dir(self.loaded_file.parent):
+            return str(self.loaded_file.parent)
+        return None
+
     def _assemble_current(
         self,
         on_done: Optional[Callable[[Optional[Path]], None]] = None,
@@ -8556,33 +8677,40 @@ class C64StudioApp:
             if not bas_source.strip():
                 self.notify("NO BASIC / pBASIC SOURCE TO COMPILE", severity="warning")
                 return
+            out_prg = self._resolve_writable_output_prg("output")
+            self._write_log(f"Compiling BASIC V2 / pBASIC → {out_prg.name}...")
             prog_tok = self.start_progress("Compiling BASIC V2 / pBASIC...", mode="determinate", value=35)
-            out_prg = self.loaded_file.with_suffix(".prg").resolve() if self.loaded_file else Path("./output.prg").resolve()
-            bas_res = compile_basic(bas_source, auto_pbasic=True)
-            if bas_res.success:
-                self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=80)
-                out_prg.parent.mkdir(parents=True, exist_ok=True)
-                out_prg.write_bytes(bas_res.prg_bytes)
-                self.last_prg_path = out_prg
-                self._write_log(f"✓ {bas_res.summary()} -> {out_prg.name}")
-                for w in bas_res.warnings:
-                    self._write_log(f"  ! {w}")
-                self.notify(f"BASIC BUILD OK: {out_prg.name} ({bas_res.byte_size} BYTES // {bas_res.line_count} LINES)")
-                if package_extra:
-                    self._package_built_prg(out_prg)
-                self._set_stage(2)
-                self.finish_progress(prog_tok, message=f"Built {out_prg.name}", success=True)
-                if on_done:
-                    on_done(out_prg)
+            try:
+                bas_res = compile_basic(bas_source, auto_pbasic=True)
+                if bas_res.success:
+                    self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=80)
+                    out_prg.parent.mkdir(parents=True, exist_ok=True)
+                    out_prg.write_bytes(bas_res.prg_bytes)
+                    self.last_prg_path = out_prg
+                    self._write_log(f"✓ {bas_res.summary()} -> {out_prg}")
+                    for w in bas_res.warnings:
+                        self._write_log(f"  ! {w}")
+                    self.notify(f"BASIC BUILD OK: {out_prg.name} ({bas_res.byte_size} BYTES // {bas_res.line_count} LINES)")
+                    if package_extra:
+                        self._package_built_prg(out_prg)
+                    self._set_stage(2)
+                    self.finish_progress(prog_tok, message=f"Built {out_prg.name}", success=True)
+                    if on_done:
+                        on_done(out_prg)
+                    else:
+                        self.show_completion_popup(
+                            "Build Complete",
+                            f"BASIC build completed: {out_prg.name} ({bas_res.byte_size} bytes, {bas_res.line_count} lines).",
+                            detail=str(out_prg),
+                        )
                 else:
-                    self.show_completion_popup(
-                        "Build Complete",
-                        f"BASIC build completed: {out_prg.name} ({bas_res.byte_size} bytes, {bas_res.line_count} lines).",
-                        detail=str(out_prg),
-                    )
-            else:
+                    self.finish_progress(prog_tok, message="BASIC compile failed", success=False)
+                    err_txt = "\n".join(bas_res.errors) or "BASIC V2 / pBASIC compilation failed."
+                    self._handle_compile_failure("BASIC V2 / pBASIC COMPILE", err_txt, "basic")
+            except Exception as exc:
                 self.finish_progress(prog_tok, message="BASIC compile failed", success=False)
-                err_txt = "\n".join(bas_res.errors) or "BASIC V2 / pBASIC compilation failed."
+                err_txt = f"BASIC build error writing {out_prg}: {exc}"
+                self._write_log(f"✗ {err_txt}")
                 self._handle_compile_failure("BASIC V2 / pBASIC COMPILE", err_txt, "basic")
             return
 
@@ -8592,12 +8720,12 @@ class C64StudioApp:
             if not c_source:
                 self.notify("NO C/C++ SOURCE TO COMPILE", severity="warning")
                 return
-            out_prg = self.loaded_file.with_suffix(".prg").resolve() if self.loaded_file else Path("./output.prg").resolve()
+            out_prg = self._resolve_writable_output_prg("output")
             temp_c = None
             if self.loaded_file and self.loaded_file.is_file() and not active_dirty:
                 target_c = self.loaded_file
             else:
-                tmp_dir = str(self.loaded_file.parent) if (self.loaded_file and self.loaded_file.parent.is_dir()) else None
+                tmp_dir = self._writable_temp_dir()
                 c_suffix = (
                     self.loaded_file.suffix
                     if (self.loaded_file and self.loaded_file.suffix.lower() in (".c", ".cpp", ".cc", ".cxx"))
@@ -8619,53 +8747,69 @@ class C64StudioApp:
                     temp_c.unlink(missing_ok=True)
                 if not self.root.winfo_exists():
                     return
-                if comp_res.success and out_prg.exists():
-                    self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=85)
-                    self.last_prg_path = out_prg
-                    sz = out_prg.stat().st_size
-                    self._write_log(f"✓ Compiled {out_prg.name} ({sz} bytes) via {detected_cc.upper()}")
-                    asm_loaded = False
-                    if comp_res.asm_file and comp_res.asm_file.is_file():
-                        try:
-                            asm_listing = comp_res.asm_file.read_text(encoding="utf-8", errors="ignore")
-                            if asm_listing.strip():
-                                self.last_asm = asm_listing
-                                self._set_asm_text(asm_listing)
-                                asm_loaded = True
-                                self._write_log(
-                                    f"  ↳ Loaded {detected_cc.upper()} 6502 assembly listing ({len(asm_listing.splitlines()):,} lines) into ASM view."
-                                )
-                        except Exception:
-                            pass
-                    if not asm_loaded:
-                        try:
-                            dec = decompile_prg(out_prg.read_bytes(), name=out_prg.stem)
-                            self.last_asm = dec.assembly
-                            self._set_asm_text(dec.assembly)
-                            self._write_log(f"  ↳ Disassembled {dec.instruction_count:,} optimized 6502 instructions into ASM view.")
-                        except Exception:
-                            pass
-                    self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES // {detected_cc.upper()})")
-                    if package_extra:
-                        self._package_built_prg(out_prg)
-                    self._set_stage(2)
-                    self.finish_progress(prog_tok, message=f"Compiled {out_prg.name}", success=True)
-                    if on_done:
-                        on_done(out_prg)
+                try:
+                    if comp_res.success and out_prg.exists():
+                        self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=85)
+                        self.last_prg_path = out_prg
+                        sz = out_prg.stat().st_size
+                        self._write_log(f"✓ Compiled {out_prg.name} ({sz} bytes) via {detected_cc.upper()}")
+                        asm_loaded = False
+                        if comp_res.asm_file and comp_res.asm_file.is_file():
+                            try:
+                                asm_listing = comp_res.asm_file.read_text(encoding="utf-8", errors="ignore")
+                                if asm_listing.strip():
+                                    self.last_asm = asm_listing
+                                    self._set_asm_text(asm_listing)
+                                    asm_loaded = True
+                                    self._write_log(
+                                        f"  ↳ Loaded {detected_cc.upper()} 6502 assembly listing ({len(asm_listing.splitlines()):,} lines) into ASM view."
+                                    )
+                            except Exception:
+                                pass
+                        if not asm_loaded:
+                            try:
+                                dec = decompile_prg(out_prg.read_bytes(), name=out_prg.stem)
+                                self.last_asm = dec.assembly
+                                self._set_asm_text(dec.assembly)
+                                self._write_log(f"  ↳ Disassembled {dec.instruction_count:,} optimized 6502 instructions into ASM view.")
+                            except Exception:
+                                pass
+                        self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES // {detected_cc.upper()})")
+                        if package_extra:
+                            self._package_built_prg(out_prg)
+                        self._set_stage(2)
+                        self.finish_progress(prog_tok, message=f"Compiled {out_prg.name}", success=True)
+                        if on_done:
+                            on_done(out_prg)
+                        else:
+                            self.show_completion_popup(
+                                "Build Complete",
+                                f"Compiled {out_prg.name} ({sz:,} bytes) via {detected_cc.upper()}.",
+                                detail=str(out_prg),
+                            )
                     else:
-                        self.show_completion_popup(
-                            "Build Complete",
-                            f"Compiled {out_prg.name} ({sz:,} bytes) via {detected_cc.upper()}.",
-                            detail=str(out_prg),
-                        )
-                else:
+                        self.finish_progress(prog_tok, message=f"{detected_cc.upper()} compile failed", success=False)
+                        err = comp_res.error_message or comp_res.stderr or comp_res.stdout
+                        self._handle_compile_failure(f"C / {detected_cc.upper()} COMPILE", err, "c")
+                except Exception as exc:
                     self.finish_progress(prog_tok, message=f"{detected_cc.upper()} compile failed", success=False)
-                    err = comp_res.error_message or comp_res.stderr or comp_res.stdout
-                    self._handle_compile_failure(f"C / {detected_cc.upper()} COMPILE", err, "c")
+                    self._write_log(f"✗ C build finalization error: {exc}")
+                    self._handle_compile_failure(f"C / {detected_cc.upper()} COMPILE", str(exc), "c")
 
             if getattr(self, "_in_mainloop", False):
                 def _c_worker() -> None:
-                    res_c = self.compiler.compile(target_c, output_prg=out_prg, assembler="auto")
+                    try:
+                        res_c = self.compiler.compile(target_c, output_prg=out_prg, assembler="auto")
+                    except Exception as exc:
+                        from .compiler import CompilationResult
+
+                        res_c = CompilationResult(
+                            success=False,
+                            output_prg=None,
+                            stdout="",
+                            stderr=str(exc),
+                            error_message=str(exc),
+                        )
                     try:
                         self.root.after(0, lambda: _finish_c(res_c))
                     except (tk.TclError, RuntimeError):
@@ -8696,12 +8840,12 @@ class C64StudioApp:
             self.notify("NO 6502 ASSEMBLY TO COMPILE", severity="warning")
             return
 
-        out_prg = self.loaded_file.with_suffix(".prg").resolve() if self.loaded_file else Path("./output.prg").resolve()
+        out_prg = self._resolve_writable_output_prg("output")
         temp_asm = None
         if self.file_mode == "asm" and self.loaded_file and self.loaded_file.is_file() and not active_dirty:
             target_asm = self.loaded_file
         else:
-            tmp_dir = str(self.loaded_file.parent) if (self.loaded_file and self.loaded_file.parent.is_dir()) else None
+            tmp_dir = self._writable_temp_dir()
             with tempfile.NamedTemporaryFile(suffix=".asm", dir=tmp_dir, delete=False) as tmp:
                 tmp.write(asm_text.encode("utf-8"))
                 target_asm = temp_asm = Path(tmp.name)
@@ -8718,34 +8862,50 @@ class C64StudioApp:
                 temp_asm.unlink(missing_ok=True)
             if not self.root.winfo_exists():
                 return
-            if comp_res.success and out_prg.exists():
-                self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=85)
-                self.last_prg_path = out_prg
-                sz = out_prg.stat().st_size
-                self._write_log(f"✓ Assembled {out_prg.name} ({sz} bytes)")
-                self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES)")
-                if package_extra:
-                    self._package_built_prg(out_prg)
-                self._set_stage(2)
-                self.finish_progress(prog_tok, message=f"Assembled {out_prg.name}", success=True)
-                if on_done:
-                    on_done(out_prg)
+            try:
+                if comp_res.success and out_prg.exists():
+                    self.update_progress(prog_tok, message=f"Packaging {out_prg.name}...", value=85)
+                    self.last_prg_path = out_prg
+                    sz = out_prg.stat().st_size
+                    self._write_log(f"✓ Assembled {out_prg.name} ({sz} bytes)")
+                    self.notify(f"COMPILE TEST OK: {out_prg.name} ({sz} BYTES)")
+                    if package_extra:
+                        self._package_built_prg(out_prg)
+                    self._set_stage(2)
+                    self.finish_progress(prog_tok, message=f"Assembled {out_prg.name}", success=True)
+                    if on_done:
+                        on_done(out_prg)
+                    else:
+                        self.show_completion_popup(
+                            "Build Complete",
+                            f"Assembled {out_prg.name} ({sz:,} bytes) successfully.",
+                            detail=str(out_prg),
+                        )
                 else:
-                    self.show_completion_popup(
-                        "Build Complete",
-                        f"Assembled {out_prg.name} ({sz:,} bytes) successfully.",
-                        detail=str(out_prg),
-                    )
-            else:
+                    self.finish_progress(prog_tok, message="6502 assembly failed", success=False)
+                    err = comp_res.error_message or comp_res.stderr or comp_res.stdout
+                    stage_lbl = "6502 ASM COMPILE" if self.file_mode == "asm" else "PYTHON → 6502 ASM COMPILE"
+                    target_mode = "asm" if self.file_mode == "asm" else "py"
+                    self._handle_compile_failure(stage_lbl, err, target_mode)
+            except Exception as exc:
                 self.finish_progress(prog_tok, message="6502 assembly failed", success=False)
-                err = comp_res.error_message or comp_res.stderr or comp_res.stdout
-                stage_lbl = "6502 ASM COMPILE" if self.file_mode == "asm" else "PYTHON → 6502 ASM COMPILE"
-                target_mode = "asm" if self.file_mode == "asm" else "py"
-                self._handle_compile_failure(stage_lbl, err, target_mode)
+                self._write_log(f"✗ Assembly build finalization error: {exc}")
+                self._handle_compile_failure("6502 ASM COMPILE", str(exc), "asm")
 
         if getattr(self, "_in_mainloop", False):
             def _asm_worker() -> None:
-                res_a = self.compiler.compile(target_asm, output_prg=out_prg, assembler="auto")
+                try:
+                    res_a = self.compiler.compile(target_asm, output_prg=out_prg, assembler="auto")
+                except Exception as exc:
+                    from .compiler import CompilationResult
+
+                    res_a = CompilationResult(
+                        success=False,
+                        output_prg=None,
+                        stdout="",
+                        stderr=str(exc),
+                        error_message=str(exc),
+                    )
                 try:
                     self.root.after(0, lambda: _finish_asm(res_a))
                 except (tk.TclError, RuntimeError):
@@ -8844,6 +9004,7 @@ class C64StudioApp:
                 self.last_validation_report = report
                 self.finish_progress(prog_tok, message=f"Running {prg_path.name} on C64U", success=True)
                 self.root.after(0, lambda: (
+                    self._mark_bridge_online(),
                     self._write_log(f"✓ DMA RUN Executed Successfully! Response: {dma_res}"),
                     self._write_log(report.format_report(include_full_screen=True)),
                     self.notify(f"RUNNING ON C64U ({sz} BYTES)"),
@@ -11975,7 +12136,7 @@ class C64StudioApp:
     def run(self) -> None:
         """Start the Tkinter main event loop."""
         self._in_mainloop = True
-        self.check_bridge_status()
+        self.root.after(250, lambda: self.check_bridge_status(notify_user=False))
         if self.auto_check_updates:
             self.root.after(3000, lambda: self.action_check_for_updates(user_initiated=False))
         self.root.mainloop()
@@ -12044,6 +12205,20 @@ def main(argv: Optional[list[str]] = None) -> None:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if raw_args and raw_args[0] == "--run-script":
         raise SystemExit(_dispatch_run_script(raw_args))
+
+    # macOS Finder launches frozen .app bundles with cwd='/' (read-only). Switch to a writable workspace.
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        try:
+            cur_cwd = str(Path.cwd())
+            if cur_cwd in ("/", "") or ".app/" in cur_cwd or cur_cwd.endswith(".app"):
+                target_ws = Path.home() / "C64U-Studio"
+                target_ws.mkdir(parents=True, exist_ok=True)
+                os.chdir(target_ws)
+        except OSError:
+            try:
+                os.chdir(Path.home())
+            except OSError:
+                pass
 
     import argparse
 

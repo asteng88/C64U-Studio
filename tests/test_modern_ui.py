@@ -95,15 +95,22 @@ def test_modern_mode_is_default_and_uses_modernttk_components(modern_root, isola
     assert app._modern_notebook._tab_bar.winfo_manager() == ""
     assert len(app.tab_buttons) == 6
 
-    # Pill SegmentedButton Switchers (Language + AI Execution Mode defaulting to 'auto')
-    assert isinstance(app._modern_lang_seg, StudioSegmentedButton)
-    assert app._modern_lang_seg._pill is True
+    # Compact 5-Language Dropdown (saves toolbar horizontal space) + AI Execution Mode Segmented Pill
+    assert isinstance(app._modern_lang_combo, StudioCombobox)
+    assert len(app._lang_label_to_code) == 5
+    assert app._modern_lang_seg is None
+    app._modern_lang_combo.set("ASM (6502)", notify=True)
+    assert app.file_mode == "asm"
+    app._modern_lang_combo.set("BASIC V2", notify=True)
+    assert app.file_mode == "basic"
+    app._modern_lang_combo.set("Python", notify=True)
+    assert app.file_mode == "py"
     assert isinstance(app._modern_agy_mode_seg, StudioSegmentedButton)
     assert app._modern_agy_mode_seg.get() == "auto"
     assert app.agy_mode_var.get() == "auto"
 
-    # Animated Switches & Checkboxes
-    assert isinstance(app._modern_asm_switch, StudioSwitch)
+    # Redundant ASM toolbar switch removed; remaining Switches & Checkboxes present
+    assert app._modern_asm_switch is None
     assert isinstance(app._modern_labels_switch, StudioSwitch)
     assert isinstance(app.agy_chk_watch, StudioSwitch)
     assert isinstance(app.agy_chk_ctx, StudioCheckbox)

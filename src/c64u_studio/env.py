@@ -171,39 +171,98 @@ def find_default_kickass_jar() -> Optional[Path]:
     return None
 
 
+def _toolchain_search_roots() -> list[Path]:
+    """Return search roots plus user ~/C64U-Studio folder for installed toolchains."""
+    roots = list(_search_roots())
+    user_inst = Path.home() / "C64U-Studio"
+    if user_inst not in roots and user_inst.is_dir():
+        roots.append(user_inst)
+    return roots
+
+
 def find_default_java_bin() -> Optional[str]:
-    """Locate java executable from JAVA_BIN, local portable tools/java, or system PATH."""
+    """Locate a working java executable from JAVA_BIN, bundled tools/java, macOS Homebrew/JVM, or PATH."""
+    import subprocess
+
     env_java = os.getenv("JAVA_BIN")
     if env_java and Path(env_java).is_file():
         return str(Path(env_java).resolve())
 
     exe_name = "java.exe" if os.name == "nt" else "java"
-    for root in _search_roots():
+    for root in _toolchain_search_roots():
         for rel in (
             Path("tools") / "java" / "bin" / exe_name,
+            Path("tools") / "java" / "Contents" / "Home" / "bin" / exe_name,
             Path("tools") / "jre" / "bin" / exe_name,
+            Path("tools") / "jre" / "Contents" / "Home" / "bin" / exe_name,
         ):
             cand = root / rel
             if cand.is_file():
                 return str(cand.resolve())
-        # Also handle nested jdk/jre folder inside tools/java/<subdir>/bin/java.exe
+        # Handle nested jdk/jre folder inside tools/java/<subdir>/bin/java or macOS Contents/Home/bin/java
         java_dir = root / "tools" / "java"
         if java_dir.is_dir():
-            for match in java_dir.glob(f"*/bin/{exe_name}"):
-                if match.is_file():
-                    return str(match.resolve())
+            for pattern in (f"*/bin/{exe_name}", f"*/Contents/Home/bin/{exe_name}"):
+                for match in sorted(java_dir.glob(pattern)):
+                    if match.is_file():
+                        return str(match.resolve())
+
+    if sys.platform == "darwin":
+        # 1. Homebrew keg-only OpenJDK (not symlinked to /opt/homebrew/bin by default)
+        mac_cands: list[Path] = [
+            Path("/opt/homebrew/opt/openjdk/bin/java"),
+            Path("/usr/local/opt/openjdk/bin/java"),
+        ]
+        for brew_opt in (Path("/opt/homebrew/opt"), Path("/usr/local/opt")):
+            if brew_opt.is_dir():
+                for jdk_dir in sorted(brew_opt.glob("openjdk@*"), reverse=True):
+                    mac_cands.append(jdk_dir / "bin" / "java")
+        # 2. Standard macOS JVM installations (/Library & ~/Library)
+        for jvm_root in (
+            Path("/Library/Java/JavaVirtualMachines"),
+            Path.home() / "Library" / "Java" / "JavaVirtualMachines",
+        ):
+            if jvm_root.is_dir():
+                for match in sorted(jvm_root.glob("*/Contents/Home/bin/java"), reverse=True):
+                    mac_cands.append(match)
+        for cand in mac_cands:
+            if cand.is_file():
+                return str(cand.resolve())
+        # 3. Official macOS /usr/libexec/java_home resolver
+        java_home_helper = Path("/usr/libexec/java_home")
+        if java_home_helper.is_file():
+            try:
+                proc = subprocess.run(
+                    [str(java_home_helper)],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                )
+                if proc.returncode == 0:
+                    jh = proc.stdout.strip()
+                    if jh:
+                        cand = Path(jh) / "bin" / "java"
+                        if cand.is_file():
+                            return str(cand.resolve())
+            except Exception:
+                pass
+        # Avoid returning macOS's non-functional /usr/bin/java stub when no real JVM exists
+        hit = shutil.which("java")
+        if hit and str(Path(hit)) != "/usr/bin/java":
+            return hit
+        return None
 
     return shutil.which("java")
 
 
 def find_default_oscar64_bin() -> Optional[str]:
-    """Locate oscar64 executable from OSCAR64_BIN, local tools/oscar64, or system PATH."""
+    """Locate oscar64 executable from OSCAR64_BIN, local tools/oscar64, Homebrew, or system PATH."""
     env_osc = os.getenv("OSCAR64_BIN")
     if env_osc and Path(env_osc).is_file():
         return str(Path(env_osc).resolve())
 
     exe_name = "oscar64.exe" if os.name == "nt" else "oscar64"
-    for root in _search_roots():
+    for root in _toolchain_search_roots():
         for rel in (
             Path("tools") / "oscar64" / "bin" / exe_name,
             Path("tools") / "oscar64" / exe_name,
@@ -224,29 +283,69 @@ def find_default_oscar64_bin() -> Optional[str]:
                 cand = Path(pf_dir) / "oscar64" / "bin" / exe_name
                 if cand.is_file():
                     return str(cand.resolve())
+    else:
+        for cand in (
+            Path("/opt/homebrew/bin/oscar64"),
+            Path("/usr/local/bin/oscar64"),
+            Path.home() / ".local" / "bin" / "oscar64",
+        ):
+            if cand.is_file():
+                return str(cand.resolve())
 
     return shutil.which("oscar64")
+
+
+def find_default_cc65_bin() -> Optional[str]:
+    """Locate cc65's `cl65` executable from CC65_BIN, local tools/cc65, Homebrew, or system PATH."""
+    env_cc = os.getenv("CC65_BIN")
+    if env_cc and Path(env_cc).is_file():
+        return str(Path(env_cc).resolve())
+
+    exe_name = "cl65.exe" if os.name == "nt" else "cl65"
+    for root in _toolchain_search_roots():
+        for rel in (
+            Path("tools") / "cc65" / "bin" / exe_name,
+            Path("tools") / "cc65" / exe_name,
+        ):
+            cand = root / rel
+            if cand.is_file():
+                return str(cand.resolve())
+
+    if os.name != "nt":
+        for cand in (
+            Path("/opt/homebrew/bin/cl65"),
+            Path("/usr/local/bin/cl65"),
+            Path.home() / ".local" / "bin" / "cl65",
+        ):
+            if cand.is_file():
+                return str(cand.resolve())
+
+    return shutil.which("cl65")
 
 
 def prepend_local_tool_paths(
     target_env: Optional[MutableMapping[str, str]] = None,
     root: Optional[Path] = None,
 ) -> MutableMapping[str, str]:
-    """Ensure local portable Java and Oscar64 bin directories are on PATH for child scripts."""
+    """Ensure local portable Java, Oscar64, CC65, and macOS Homebrew bin directories are on PATH."""
     env_map: MutableMapping[str, str] = os.environ if target_env is None else target_env
     extra_dirs: list[str] = []
     if root is not None:
-        for rel in (Path("tools") / "java" / "bin", Path("tools") / "oscar64" / "bin"):
+        for rel in (Path("tools") / "java" / "bin", Path("tools") / "oscar64" / "bin", Path("tools") / "cc65" / "bin"):
             cand_dir = root / rel
             if cand_dir.is_dir():
                 extra_dirs.append(str(cand_dir.resolve()))
-    for bin_path in (find_default_java_bin(), find_default_oscar64_bin()):
+    for bin_path in (find_default_java_bin(), find_default_oscar64_bin(), find_default_cc65_bin()):
         if bin_path:
             p = Path(bin_path)
             if p.is_file():
                 parent = str(p.parent.resolve())
                 if parent not in extra_dirs:
                     extra_dirs.append(parent)
+    if sys.platform == "darwin":
+        for mac_dir in ("/opt/homebrew/opt/openjdk/bin", "/opt/homebrew/bin", "/usr/local/opt/openjdk/bin", "/usr/local/bin"):
+            if Path(mac_dir).is_dir() and mac_dir not in extra_dirs:
+                extra_dirs.append(mac_dir)
     if extra_dirs:
         cur = env_map.get("PATH", "")
         cur_parts = cur.split(os.pathsep) if cur else []

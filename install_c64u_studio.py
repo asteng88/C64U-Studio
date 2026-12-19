@@ -67,7 +67,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-INSTALLER_VERSION = "0.3.5"
+INSTALLER_VERSION = "0.3.6"
 APP_DISPLAY_NAME = "C64U Studio"
 APP_PUBLISHER = "Andrew Thomas (C64U Studio)"
 WINDOWS_UNINSTALL_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\C64U-Studio"
@@ -417,7 +417,20 @@ def detect_platform() -> PlatformInfo:
         return PlatformInfo(os_name="windows", arch=arch, distro_id="windows", pkg_manager=pkg)
 
     if sys_name == "darwin":
-        pkg = "brew" if shutil.which("brew") else ""
+        # Finder-launched macOS GUI installers inherit a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin).
+        # Enrich PATH with Homebrew and OpenJDK locations so brew, git, clang++, and java are detected.
+        mac_bins = [
+            "/opt/homebrew/opt/openjdk/bin",
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/opt/openjdk/bin",
+            "/usr/local/bin",
+        ]
+        cur_parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+        add_parts = [d for d in mac_bins if Path(d).is_dir() and d not in cur_parts]
+        if add_parts:
+            os.environ["PATH"] = os.pathsep.join(add_parts + cur_parts)
+        pkg = "brew" if (shutil.which("brew") or Path("/opt/homebrew/bin/brew").is_file() or Path("/usr/local/bin/brew").is_file()) else ""
         return PlatformInfo(os_name="macos", arch=arch, distro_id="macos", pkg_manager=pkg)
 
     # Linux
@@ -552,7 +565,7 @@ def prerequisite_commands(plat: PlatformInfo) -> List[List[str]]:
 
     if plat.os_name == "macos":
         if plat.pkg_manager == "brew":
-            return [["brew", "install", "python@3.13", "python-tk@3.13", "git", "openjdk"]]
+            return [["brew", "install", "python@3.13", "python-tk@3.13", "git", "openjdk", "cc65"]]
         return []
 
     if plat.os_name == "windows":
@@ -1219,6 +1232,78 @@ def _bundled_icon_asset(filename: str) -> Optional[Path]:
     return next((p for p in candidates if p.is_file()), None)
 
 
+def _has_working_java_runtime(tools_dir: Path, plat: PlatformInfo) -> Optional[Path]:
+    """Return a working java executable if bundled or installed (ignoring macOS's empty /usr/bin/java stub)."""
+    exe_name = "java.exe" if plat.os_name == "windows" else "java"
+    for cand in (
+        tools_dir / "java" / "bin" / exe_name,
+        tools_dir / "java" / "Contents" / "Home" / "bin" / exe_name,
+        tools_dir / "jre" / "bin" / exe_name,
+    ):
+        if cand.is_file():
+            return cand
+    if (tools_dir / "java").is_dir():
+        for pat in (f"*/bin/{exe_name}", f"*/Contents/Home/bin/{exe_name}"):
+            for hit in sorted((tools_dir / "java").glob(pat)):
+                if hit.is_file():
+                    return hit
+
+    if plat.os_name == "macos":
+        for cand in (
+            Path("/opt/homebrew/opt/openjdk/bin/java"),
+            Path("/usr/local/opt/openjdk/bin/java"),
+        ):
+            if cand.is_file():
+                return cand
+        for jvm_root in (
+            Path("/Library/Java/JavaVirtualMachines"),
+            Path.home() / "Library" / "Java" / "JavaVirtualMachines",
+        ):
+            if jvm_root.is_dir():
+                for hit in sorted(jvm_root.glob("*/Contents/Home/bin/java"), reverse=True):
+                    if hit.is_file():
+                        return hit
+        if Path("/usr/libexec/java_home").is_file():
+            try:
+                p = subprocess.run(["/usr/libexec/java_home"], capture_output=True, text=True, timeout=3.0)
+                if p.returncode == 0 and p.stdout.strip():
+                    jh = Path(p.stdout.strip()) / "bin" / "java"
+                    if jh.is_file():
+                        return jh
+            except Exception:
+                pass
+        return None
+
+    hit_str = shutil.which("java")
+    return Path(hit_str) if hit_str else None
+
+
+def _install_portable_jre(tools_dir: Path, plat: PlatformInfo, ctx: Optional[InstallContext] = None) -> Optional[Path]:
+    """Download a portable Adoptium Temurin 21 JRE into ``tools_dir/java`` when no system Java exists."""
+    log = ctx.log if ctx is not None else print
+    os_slug = "mac" if plat.os_name == "macos" else ("windows" if plat.os_name == "windows" else "linux")
+    arch_slug = "aarch64" if plat.arch == "arm64" else "x64"
+    ext = ".zip" if plat.os_name == "windows" else ".tar.gz"
+    jre_url = f"https://api.adoptium.net/v3/binary/latest/21/ga/{os_slug}/{arch_slug}/jre/hotspot/normal/eclipse"
+    java_dir = tools_dir / "java"
+    try:
+        log(f"  No Java runtime found — downloading portable Temurin 21 JRE ({os_slug}/{arch_slug})...")
+        if ctx is not None:
+            ctx.progress(None, "Step 3/4: Downloading portable Java 21 JRE for KickAssembler...")
+        with tempfile.TemporaryDirectory(prefix="c64u_jre_", ignore_cleanup_errors=True) as tmp_j:
+            arc = download_verified(jre_url, Path(tmp_j) / f"temurin_jre{ext}", ctx=ctx)
+            extract_archive_flattened(arc, java_dir, ctx=ctx)
+        found = _has_working_java_runtime(tools_dir, plat)
+        if found is not None:
+            log(f"  Installed portable Java JRE: {found}")
+        return found
+    except InstallCancelled:
+        raise
+    except Exception as exc:
+        log(f"  Note: Portable Java JRE download skipped ({exc}). Install OpenJDK manually to assemble 6502 ASM.")
+        return None
+
+
 def install_toolchains(
     install_dir: Path,
     plat: PlatformInfo,
@@ -1226,17 +1311,21 @@ def install_toolchains(
     dry_run: bool = False,
     ctx: Optional[InstallContext] = None,
 ) -> None:
-    """Install KickAssembler, native Oscar64, and register bundled PetMe64.ttf font."""
+    """Install KickAssembler, portable Java JRE (if needed), native Oscar64, and PetMe64.ttf font."""
     log = ctx.log if ctx is not None else print
-    log("\n[3/4] Installing C64 toolchains (KickAssembler, Oscar64) & C64 font...")
+    log("\n[3/4] Installing C64 toolchains (KickAssembler, Java JRE, Oscar64) & C64 font...")
     if dry_run:
         log("  (dry-run: skipped toolchain downloads)")
         return
     if ctx is not None:
         ctx.progress(None, "Step 3/4: Installing C64 toolchains & fonts...")
 
+    # On macOS, place toolchains inside C64U-Studio.app/Contents/Resources/tools when the .app bundle is present
+    mac_res_tools = install_dir / "C64U-Studio.app" / "Contents" / "Resources" / "tools"
+    tools_dir = mac_res_tools if (plat.os_name == "macos" and mac_res_tools.parent.is_dir()) else (install_dir / "tools")
+
     # 1. KickAssembler (cross-platform Java JAR)
-    ka_dir = install_dir / "tools" / "kickassembler"
+    ka_dir = tools_dir / "kickassembler"
     ka_jar = ka_dir / "KickAss.jar"
     if ka_jar.is_file():
         log(f"  KickAssembler already present: {ka_jar}")
@@ -1254,8 +1343,15 @@ def install_toolchains(
         except Exception as exc:
             log(f"  Warning: Could not download KickAssembler automatically ({exc}).")
 
+    # 1b. Verify Java runtime (install portable Adoptium Temurin 21 JRE if missing on macOS/Linux/Windows)
+    java_bin = _has_working_java_runtime(tools_dir, plat)
+    if java_bin is not None:
+        log(f"  Java runtime ready: {java_bin}")
+    else:
+        _install_portable_jre(tools_dir, plat, ctx=ctx)
+
     # 2. Oscar64 C Compiler (native per platform)
-    osc_dir = install_dir / "tools" / "oscar64"
+    osc_dir = tools_dir / "oscar64"
     osc_exe_name = "oscar64.exe" if plat.os_name == "windows" else "oscar64"
     osc_bin = osc_dir / "bin" / osc_exe_name
     if osc_bin.is_file():

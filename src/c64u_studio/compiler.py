@@ -18,10 +18,12 @@ from typing import Callable, List, Optional, Tuple, Union
 
 
 from .env import (
+    find_default_cc65_bin,
     find_default_java_bin,
     find_default_kickass_jar,
     find_default_oscar64_bin,
     load_env,
+    prepend_local_tool_paths,
 )
 from .error_log import append_build_error
 
@@ -150,7 +152,12 @@ class CrossCompiler:
         else:
             self.kickass_jar = env_jar or "KickAss.jar"
         self.acme_bin = acme_bin or os.getenv("ACME_BIN", "acme")
-        self.cc65_bin = cc65_bin or os.getenv("CC65_BIN", "cl65")
+        self.cc65_bin = (
+            cc65_bin
+            or os.getenv("CC65_BIN")
+            or find_default_cc65_bin()
+            or "cl65"
+        )
         self.oscar64_bin = (
             oscar64_bin
             or os.getenv("OSCAR64_BIN")
@@ -159,9 +166,23 @@ class CrossCompiler:
         )
         self.log_errors = bool(log_errors)
 
+    @staticmethod
+    def _tool_subprocess_env() -> dict[str, str]:
+        """Build a clean PATH-enriched environment for Java/Oscar64/CC65/ACME subprocesses."""
+        env = dict(os.environ)
+        if os.name != "nt":
+            for key in ("DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "LD_LIBRARY_PATH", "PYTHONHOME"):
+                orig = env.get(f"{key}_ORIG")
+                if orig:
+                    env[key] = orig
+                else:
+                    env.pop(key, None)
+        prepend_local_tool_paths(env)
+        return env
+
     def _is_tool_available(self, tool_bin: str) -> bool:
         """Return True if tool_bin is an existing file path or discoverable on PATH."""
-        return bool(Path(tool_bin).is_file() or shutil.which(tool_bin))
+        return bool(Path(tool_bin).is_file() or shutil.which(tool_bin, path=self._tool_subprocess_env().get("PATH")))
 
     def detect_assembler(self, source_path: Path) -> str:
         """Infer best assembler, C/C++ compiler, or BASIC tokenizer based on file extension and content directives."""
@@ -310,7 +331,20 @@ class CrossCompiler:
 
     def _compile_kickass(self, src: Path, out: Path, flags: List[str]) -> CompilationResult:
         """Invoke KickAssembler via Java runtime."""
-        java_cmd = os.getenv("JAVA_BIN") or find_default_java_bin() or shutil.which("java") or "java"
+        env = self._tool_subprocess_env()
+        java_cmd = os.getenv("JAVA_BIN") or find_default_java_bin() or shutil.which("java", path=env.get("PATH"))
+        if not java_cmd:
+            return CompilationResult(
+                success=False,
+                output_prg=None,
+                stdout="",
+                stderr="Java runtime not found.",
+                error_message=(
+                    "Java runtime not found for KickAssembler. "
+                    "Install OpenJDK (macOS: `brew install openjdk`, Linux: `java-21-openjdk-headless`, "
+                    "Windows: Adoptium Temurin) or re-run C64U-Studio-Installer."
+                ),
+            )
         cmd = [
             java_cmd,
             "-jar",
@@ -323,17 +357,23 @@ class CrossCompiler:
         ] + flags
 
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent)
+            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent, env=env)
             sym_file = out.with_suffix(".sym")
             vs_file = out.with_suffix(".vs")
             chosen_sym = sym_file if sym_file.exists() else (vs_file if vs_file.exists() else None)
+            err_msg = None if res.returncode == 0 else (res.stderr or res.stdout)
+            if err_msg and "unable to locate a java runtime" in err_msg.lower():
+                err_msg = (
+                    "Java runtime not installed on macOS (Apple /usr/bin/java stub detected). "
+                    "Install OpenJDK with `brew install openjdk` or re-run C64U-Studio-Installer."
+                )
             return CompilationResult(
                 success=(res.returncode == 0 and out.exists()),
                 output_prg=out if out.exists() else None,
                 stdout=res.stdout,
                 stderr=res.stderr,
                 symbol_file=chosen_sym,
-                error_message=None if res.returncode == 0 else (res.stderr or res.stdout),
+                error_message=err_msg,
             )
         except Exception as e:
             return CompilationResult(
@@ -349,7 +389,7 @@ class CrossCompiler:
         sym_file = out.with_suffix(".lbl")
         cmd = [self.acme_bin, "-f", "cbm", "--symbollist", str(sym_file), "-o", str(out), str(src)] + flags
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent)
+            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent, env=self._tool_subprocess_env())
             return CompilationResult(
                 success=(res.returncode == 0 and out.exists()),
                 output_prg=out if out.exists() else None,
@@ -370,9 +410,13 @@ class CrossCompiler:
     def _compile_cc65(self, src: Path, out: Path, flags: List[str]) -> CompilationResult:
         """Invoke CC65 cl65 toolchain for C code with `-Ln` linker label file."""
         sym_file = out.with_suffix(".lbl")
-        cmd = [self.cc65_bin, "-O", "-t", "c64", "-Ln", str(sym_file), "-o", str(out), str(src)] + flags
+        env = self._tool_subprocess_env()
+        cc_bin = self.cc65_bin
+        if not self._is_tool_available(cc_bin):
+            cc_bin = find_default_cc65_bin() or cc_bin
+        cmd = [cc_bin, "-O", "-t", "c64", "-Ln", str(sym_file), "-o", str(out), str(src)] + flags
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent)
+            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent, env=env)
             return CompilationResult(
                 success=(res.returncode == 0 and out.exists()),
                 output_prg=out if out.exists() else None,
@@ -380,6 +424,18 @@ class CrossCompiler:
                 stderr=res.stderr,
                 symbol_file=sym_file if sym_file.exists() else None,
                 error_message=None if res.returncode == 0 else (res.stderr or res.stdout),
+            )
+        except FileNotFoundError as e:
+            return CompilationResult(
+                success=False,
+                output_prg=None,
+                stdout="",
+                stderr=str(e),
+                error_message=(
+                    f"C compiler not found ('{cc_bin}' and 'oscar64' are not installed). "
+                    "Re-run C64U-Studio-Installer to install native Oscar64, or install CC65 "
+                    "(macOS: `brew install cc65`, Linux: `sudo dnf/apt install cc65`)."
+                ),
             )
         except Exception as e:
             return CompilationResult(
@@ -402,9 +458,13 @@ class CrossCompiler:
         if not any(f.startswith("-o=") for f in flags):
             base_flags.append(f"-o={out}")
 
-        cmd = [self.oscar64_bin] + base_flags + flags + [str(src)]
+        env = self._tool_subprocess_env()
+        osc_bin = self.oscar64_bin
+        if not self._is_tool_available(osc_bin):
+            osc_bin = find_default_oscar64_bin() or osc_bin
+        cmd = [osc_bin] + base_flags + flags + [str(src)]
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent)
+            res = subprocess.run(cmd, capture_output=True, text=True, cwd=src.parent, env=env)
             default_prg = src.with_suffix(".prg")
             if res.returncode == 0 and not out.exists() and default_prg.exists() and default_prg != out:
                 shutil.move(str(default_prg), str(out))
@@ -508,13 +568,15 @@ class CrossCompiler:
         if not jar_path.exists():
             return None
 
-        java_cmd = shutil.which("java") or "java"
+        env = self._tool_subprocess_env()
+        java_cmd = os.getenv("JAVA_BIN") or find_default_java_bin() or shutil.which("java", path=env.get("PATH")) or "java"
         try:
             res = subprocess.run(
                 [java_cmd, "-jar", str(jar_path)],
                 capture_output=True,
                 text=True,
                 timeout=5.0,
+                env=env,
             )
             combined = (res.stdout or "") + "\n" + (res.stderr or "")
             m = re.search(r"Kick\s+Assembler\s+v?(\d+\.\d+[a-z0-9]*)", combined, re.IGNORECASE)

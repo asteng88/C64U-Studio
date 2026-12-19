@@ -117,6 +117,76 @@ class TestClient(unittest.TestCase):
             ],
         )
 
+    def test_get_info_retries_transient_timeout_and_falls_back_to_v1_version(self):
+        import httpx
+
+        client = C64UClient(host="c64u.local", timeout=2.0)
+        calls = []
+
+        def _fake_get(url, headers=None):
+            calls.append(url)
+            if len(calls) == 1:
+                raise httpx.ConnectTimeout("mDNS warmup timeout")
+            resp = Mock()
+            if url.endswith("/info"):
+                resp.status_code = 404
+                resp.content = b""
+                return resp
+            resp.status_code = 200
+            resp.content = b'{"version": "1.2.1", "errors": []}'
+            resp.json.return_value = {"version": "1.2.1", "errors": []}
+            return resp
+
+        fake_http = Mock()
+        fake_http.__enter__ = Mock(return_value=fake_http)
+        fake_http.__exit__ = Mock(return_value=None)
+        fake_http.get.side_effect = _fake_get
+
+        with patch.object(client, "_new_http_client", return_value=fake_http), patch("c64u_studio.client.time.sleep"):
+            info = client.get_info()
+
+        self.assertEqual(info["version"], "1.2.1")
+        self.assertEqual(
+            calls,
+            [
+                "http://c64u.local:80/v1/info",
+                "http://c64u.local:80/v1/info",
+                "http://c64u.local:80/v1/version",
+            ],
+        )
+
+    def test_get_info_distinguishes_auth_403_and_handles_plain_text_200(self):
+        client = C64UClient(host="192.168.1.64")
+
+        # 1. HTTP 403 surfaces clear authentication guidance (no blind retries)
+        resp_403 = Mock(status_code=403, content=b"Forbidden")
+        fake_http = Mock()
+        fake_http.__enter__ = Mock(return_value=fake_http)
+        fake_http.__exit__ = Mock(return_value=None)
+        fake_http.get.return_value = resp_403
+        with patch.object(client, "_new_http_client", return_value=fake_http):
+            with self.assertRaisesRegex(C64UClientError, "Authentication required"):
+                client.get_info()
+        self.assertEqual(fake_http.get.call_count, 1)
+
+        # 2. HTTP 200 with non-JSON text still reports device online
+        resp_txt = Mock(status_code=200, content=b"C64 Ultimate 1.2.1", text="C64 Ultimate 1.2.1")
+        resp_txt.json.side_effect = ValueError("not json")
+        fake_http.get.return_value = resp_txt
+        with patch.object(client, "_new_http_client", return_value=fake_http):
+            info = client.get_info()
+        self.assertEqual(info["version"], "C64 Ultimate 1.2.1")
+
+    def test_new_http_client_disables_proxy_and_sets_connection_close(self):
+        client = C64UClient(host="192.168.1.64", timeout=3.5)
+        http_client = client._new_http_client()
+        try:
+            self.assertEqual(http_client.headers.get("connection"), "close")
+            self.assertFalse(http_client._trust_env)
+        finally:
+            http_client.close()
+
+
 
 if __name__ == "__main__":
     unittest.main()

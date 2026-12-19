@@ -919,4 +919,209 @@ def test_installer_buttons_use_cross_platform_high_contrast_labels(tmp_path: Pat
             pass
 
 
+def test_macos_agy_auto_install_env_sanitization_and_terminal_auth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify macOS .app agy auto-install fallback, clean env, and .command Terminal auth launcher."""
+    from c64u_studio import agy_cli
+    from c64u_studio.agy_cli import AgyCliConnector, AgyStatus
+
+    fake_home = tmp_path / "Users" / "c64dev"
+    fake_home.mkdir(parents=True)
+    ws_with_spaces = tmp_path / "My C64 Projects" / "dodgeball 88"
+    ws_with_spaces.mkdir(parents=True)
+    fake_agy = fake_home / ".local" / "bin" / "agy"
+    fake_agy.parent.mkdir(parents=True)
+    fake_agy.write_text("#!/bin/sh\necho 'agy 1.7.0'\n", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setattr(agy_cli.platform, "system", lambda: "Darwin")
+
+    # 1. _clean_subprocess_env strips PyInstaller DYLD/PYTHON overrides and enriches Finder PATH
+    monkeypatch.setenv("DYLD_LIBRARY_PATH", "/Applications/C64U-Studio.app/Contents/Frameworks")
+    monkeypatch.setenv("PYTHONHOME", "/Applications/C64U-Studio.app/Contents/Resources")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    clean = AgyCliConnector._clean_subprocess_env()
+    assert "DYLD_LIBRARY_PATH" not in clean
+    assert "PYTHONHOME" not in clean
+    assert str(fake_home / ".local" / "bin") in clean["PATH"]
+    assert "/opt/homebrew/bin" in clean["PATH"]
+    assert "/usr/local/bin" in clean["PATH"]
+
+    conn = AgyCliConnector(agy_bin=str(fake_agy), workspace_dir=ws_with_spaces)
+
+    # 2. macOS launch_interactive_terminal(auth_mode=True) writes .command script and runs `open -a Terminal`
+    run_calls: list[list[str]] = []
+
+    def _fake_open_ok(cmd, **_kw):
+        run_calls.append([str(c) for c in cmd])
+        return mock.Mock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(agy_cli.subprocess, "run", _fake_open_ok)
+    ok, msg = conn.launch_interactive_terminal(provider="agy", auth_mode=True)
+    assert ok is True
+    assert "sign-in" in msg.lower()
+    open_cmds = [c for c in run_calls if c and Path(c[0]).name == "open"]
+    assert len(open_cmds) == 1
+    assert open_cmds[0][1:3] == ["-a", "Terminal"]
+    script_path = Path(open_cmds[0][3])
+    assert script_path.is_file() and script_path.suffix == ".command"
+    script_txt = script_path.read_text(encoding="utf-8")
+    assert "\r\n" not in script_txt
+    assert "login" in script_txt
+    assert "My C64 Projects" in script_txt
+    assert "/opt/homebrew/bin" in script_txt
+
+    # 3. If `open -a Terminal` fails, properly-escaped osascript fallback runs and checks returncode
+    run_calls.clear()
+
+    def _fake_open_fail_osa_ok(cmd, **_kw):
+        c_list = [str(c) for c in cmd]
+        run_calls.append(c_list)
+        if Path(c_list[0]).name == "open":
+            return mock.Mock(returncode=1, stdout="", stderr="open blocked")
+        return mock.Mock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(agy_cli.subprocess, "run", _fake_open_fail_osa_ok)
+    ok2, _msg2 = conn.launch_interactive_terminal(provider="agy", auth_mode=True)
+    assert ok2 is True
+    osa_cmds = [c for c in run_calls if c and Path(c[0]).name == "osascript"]
+    assert len(osa_cmds) == 1
+    assert 'tell application "Terminal" to activate' in osa_cmds[0]
+    do_script_arg = osa_cmds[0][-1]
+    assert 'tell application "Terminal" to do script "' in do_script_arg
+    assert "login" in do_script_arg
+    # Must NOT have unescaped inner quotes breaking AppleScript!
+    inner = do_script_arg.split('do script "', 1)[1][:-1]
+    assert '"' not in inner.replace('\\"', "")
+
+    # 4. install_cli() on macOS uses cwd=HOME, clean env, and retries via verified-TLS download if curl fails
+    popen_calls: list[tuple[list[str], Path, dict]] = []
+
+    class _FakeProc:
+        def __init__(self, rc: int, lines: list[str]) -> None:
+            self._rc = rc
+            self.stdout = io.StringIO("\n".join(lines) + "\n")
+
+        def wait(self, timeout=None):
+            return self._rc
+
+    def _fake_popen(cmd, **kw):
+        popen_calls.append(([str(c) for c in cmd], Path(kw["cwd"]), dict(kw["env"])))
+        if len(popen_calls) == 1:
+            return _FakeProc(22, ["curl: (60) SSL certificate problem"])
+        return _FakeProc(0, ["✓ Platform detected: darwin_arm64", "✓ Download complete and checksum verified."])
+
+    monkeypatch.setattr(agy_cli.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(agy_cli.subprocess, "run", lambda *a, **kw: mock.Mock(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(
+        AgyCliConnector,
+        "_download_install_script_verified",
+        staticmethod(lambda _url, dest: (dest.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8") or True)),
+    )
+    monkeypatch.setattr(
+        conn,
+        "detect_cli",
+        lambda **_kw: AgyStatus(installed=True, binary_path=fake_agy, version="1.7.0", provider="agy"),
+    )
+
+    progress_msgs: list[str] = []
+    ok_inst, inst_msg = conn.install_cli(progress_callback=progress_msgs.append, provider="agy")
+    assert ok_inst is True
+    assert "1.7.0" in inst_msg
+    assert len(popen_calls) == 2
+    assert popen_calls[0][1] == fake_home
+    assert "DYLD_LIBRARY_PATH" not in popen_calls[0][2]
+    assert "set -o pipefail" in popen_calls[0][0][-1]
+    assert any("verified TLS" in m for m in progress_msgs)
+
+
+def test_macos_basic_readonly_build_and_java_cc65_toolchain_bundling(
+    tk_root, isolated_settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify BASIC builds never hang at 80% on read-only '/' CWD, and Java/Oscar64/cc65 discovery & CI bundling."""
+    import os
+
+    from c64u_studio import compiler as comp_mod
+    from c64u_studio import env as env_mod
+
+    # 1. BASIC build from an unsaved buffer when CWD is read-only (simulating macOS Finder cwd='/')
+    fake_home = tmp_path / "mac_home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    app = C64StudioApp(root=tk_root, skip_boot=True, start_maximized=False)
+    tk_root.update_idletasks()
+    app.action_select_language("basic")
+    app.py_text.delete("1.0", tk.END)
+    app.py_text.insert("1.0", '10 PRINT "HELLO MAC"\n20 END\n')
+    app.loaded_file = None
+
+    # Force _is_writable_dir to reject CWD (like macOS read-only '/')
+    orig_writable = C64StudioApp._is_writable_dir
+    cwd_res = Path.cwd().resolve()
+    monkeypatch.setattr(
+        C64StudioApp,
+        "_is_writable_dir",
+        staticmethod(lambda d: False if d == cwd_res else orig_writable(d)),
+    )
+
+    app.action_build(_skip_save_prompt=True)
+    tk_root.update_idletasks()
+    assert not app._progress_tasks, "Progress bar must finish cleanly and never stall at 80%!"
+    assert app.last_prg_path is not None and app.last_prg_path.is_file()
+    assert str(fake_home) in str(app.last_prg_path)
+    log_txt = app.log_text.get("1.0", "end-1c")
+    assert "Compiling BASIC V2 / pBASIC" in log_txt
+    assert "output.prg" in log_txt
+
+    # Even if write_bytes raises OSError, progress bar MUST finish cleanly and write error to Build Log
+    def _boom_write(self, _data):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(Path, "write_bytes", _boom_write)
+    app.action_build(_skip_save_prompt=True)
+    tk_root.update_idletasks()
+    assert not app._progress_tasks
+    assert "Read-only file system" in app.log_text.get("1.0", "end-1c")
+    monkeypatch.undo()
+
+    # 2. Bundled tools/java, tools/oscar64, and tools/cc65 discovery in env.py
+    bundle_root = tmp_path / "C64U-Studio.app" / "Contents" / "Resources"
+    java_exe = bundle_root / "tools" / "java" / "bin" / ("java.exe" if os.name == "nt" else "java")
+    osc_exe = bundle_root / "tools" / "oscar64" / "bin" / ("oscar64.exe" if os.name == "nt" else "oscar64")
+    cc_exe = bundle_root / "tools" / "cc65" / "bin" / ("cl65.exe" if os.name == "nt" else "cl65")
+    for p in (java_exe, osc_exe, cc_exe):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"BIN")
+
+    monkeypatch.delenv("JAVA_BIN", raising=False)
+    monkeypatch.delenv("OSCAR64_BIN", raising=False)
+    monkeypatch.delenv("CC65_BIN", raising=False)
+    monkeypatch.setattr(env_mod, "_toolchain_search_roots", lambda: [bundle_root])
+    assert env_mod.find_default_java_bin() == str(java_exe.resolve())
+    assert env_mod.find_default_oscar64_bin() == str(osc_exe.resolve())
+    assert env_mod.find_default_cc65_bin() == str(cc_exe.resolve())
+
+    # 3. Missing cl65 returns actionable guidance instead of raw Errno 2
+    monkeypatch.setattr(comp_mod, "find_default_cc65_bin", lambda: None)
+    cc = comp_mod.CrossCompiler(cc65_bin="nonexistent_cl65_xyz", oscar64_bin="nonexistent_osc_xyz", log_errors=False)
+    src_c = tmp_path / "hello.c"
+    src_c.write_text("#include <cbm.h>\nint main(void){return 0;}\n", encoding="utf-8")
+    res_c = cc.compile(src_c, assembler="cc65")
+    assert res_c.success is False
+    assert res_c.error_message and "brew install cc65" in res_c.error_message
+
+    # 4. Installer macOS prerequisites include both openjdk and cc65; CI workflow bundles jlink JRE + KickAss + Oscar64
+    mac = installer.PlatformInfo(os_name="macos", arch="arm64", distro_id="macos", pkg_manager="brew")
+    mac_cmds = installer.prerequisite_commands(mac)
+    assert mac_cmds and "openjdk" in mac_cmds[0] and "cc65" in mac_cmds[0]
+
+    wf_txt = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    for tok in ("setup-java@v4", "jlink", "KickAss.jar", "oscar64", "tools/java/bin/java"):
+        assert tok in wf_txt
+
+
+
+
 

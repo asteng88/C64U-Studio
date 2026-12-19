@@ -102,6 +102,7 @@ def _copy_tree_filtered(src: Path, dst: Path, extra_ignore: tuple[str, ...] = ()
     shutil.copytree(
         src,
         dst,
+        symlinks=(os.name != "nt"),
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache", *extra_ignore),
     )
 

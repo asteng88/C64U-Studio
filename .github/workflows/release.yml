@@ -43,19 +43,95 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux desktop/Tk libraries
+      - name: Install Linux desktop/Tk & C++ toolchain libraries
         if: matrix.platform_tag == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libx11-6 libxext6 libxrender1 libxft2 libfontconfig1 \
-            libxss1 tk tcl binutils
+            libxss1 tk tcl binutils g++ make
 
       - name: Install uv & Python 3.12
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           python-version: "3.12"
+
+      - name: Set up Temurin JDK 21 (for bundled portable jlink JRE)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Bundle KickAssembler, Portable JRE (jlink) & Native Oscar64
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1. KickAssembler (KickAss.jar)
+          if [ ! -f tools/kickassembler/KickAss.jar ]; then
+            mkdir -p tools/kickassembler /tmp/ka_dl
+            curl -fsSL "http://theweb.dk/KickAssembler/KickAssembler.zip" -o /tmp/ka_dl/ka.zip
+            uv run --no-project python -c "import zipfile; zipfile.ZipFile('/tmp/ka_dl/ka.zip').extractall('/tmp/ka_dl/ex')"
+            KA_JAR=$(find /tmp/ka_dl/ex -type f -name "KickAss.jar" | head -n 1)
+            test -n "$KA_JAR"
+            cp "$KA_JAR" tools/kickassembler/KickAss.jar
+            rm -rf /tmp/ka_dl
+          fi
+          test -f tools/kickassembler/KickAss.jar
+
+          # 2. Compact self-contained Java 21 runtime via jlink (zero system Java needed!)
+          rm -rf tools/java
+          jlink \
+            --add-modules java.base,java.desktop,java.logging,java.xml,java.scripting \
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+            --output tools/java
+          if [ "${{ matrix.platform_tag }}" = "windows" ]; then
+            ./tools/java/bin/java.exe -jar tools/kickassembler/KickAss.jar -version || true
+          else
+            ./tools/java/bin/java -jar tools/kickassembler/KickAss.jar -version || true
+          fi
+
+          # 3. Native Oscar64 C/C++ compiler + C64 standard headers
+          if [ "${{ matrix.platform_tag }}" = "windows" ]; then
+            uv run --no-project python - <<'PY'
+          import json, pathlib, shutil, tempfile, urllib.request, zipfile
+          api = "https://api.github.com/repos/drmortalwombat/oscar64/releases/latest"
+          req = urllib.request.Request(api, headers={"User-Agent": "C64U-Studio-CI"})
+          rel = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
+          assets = rel.get("assets") or []
+          win_asset = next(
+              (a for a in assets if "win" in a["name"].lower() and a["name"].lower().endswith(".zip")),
+              next((a for a in assets if a["name"].lower().endswith(".zip")), None),
+          )
+          if win_asset:
+              with tempfile.TemporaryDirectory() as td:
+                  zp = pathlib.Path(td) / "oscar64.zip"
+                  urllib.request.urlretrieve(win_asset["browser_download_url"], zp)
+                  ex = pathlib.Path(td) / "ex"
+                  with zipfile.ZipFile(zp) as zf:
+                      zf.extractall(ex)
+                  exe = next(ex.rglob("oscar64.exe"), None)
+                  if exe:
+                      dst = pathlib.Path("tools/oscar64")
+                      (dst / "bin").mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(exe, dst / "bin" / "oscar64.exe")
+                      inc = next((p for p in ex.rglob("include") if p.is_dir()), None)
+                      if inc:
+                          shutil.copytree(inc, dst / "include", dirs_exist_ok=True)
+                      print("Bundled Windows Oscar64:", dst / "bin" / "oscar64.exe")
+          PY
+          else
+            git clone --depth 1 https://github.com/drmortalwombat/oscar64.git /tmp/oscar64_src
+            make -C /tmp/oscar64_src/make -j4
+            mkdir -p tools/oscar64/bin
+            OSC_BIN=$(find /tmp/oscar64_src -maxdepth 3 -type f -name oscar64 -perm -0100 | head -n 1)
+            test -n "$OSC_BIN"
+            cp "$OSC_BIN" tools/oscar64/bin/oscar64
+            chmod +x tools/oscar64/bin/oscar64
+            cp -R /tmp/oscar64_src/include tools/oscar64/include
+            rm -rf /tmp/oscar64_src
+            ./tools/oscar64/bin/oscar64 -v || true
+          fi
 
       - name: Resolve release version
         id: ver
@@ -107,8 +183,11 @@ jobs:
         run: |
           test -x "dist/macos/C64U-Studio.app/Contents/MacOS/C64U-Studio"
           test -d "dist/macos/C64U-Studio.app/Contents/Resources/tools"
+          test -f "dist/macos/C64U-Studio.app/Contents/Resources/tools/kickassembler/KickAss.jar"
+          test -x "dist/macos/C64U-Studio.app/Contents/Resources/tools/java/bin/java"
+          test -x "dist/macos/C64U-Studio.app/Contents/Resources/tools/oscar64/bin/oscar64"
           test -f "dist/macos/C64U-Studio.app/Contents/Resources/USER_MANUAL.md"
-          echo "Verified self-contained macOS .app bundle!"
+          echo "Verified self-contained macOS .app bundle (KickAss + JRE + Oscar64)!"
 
       - name: Upload OS build artifacts
         uses: actions/upload-artifact@v4
