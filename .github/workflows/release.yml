@@ -19,8 +19,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  fetch-kickass:
+    name: Fetch KickAssembler
+    runs-on: windows-latest
+    steps:
+      - name: Download & verify official KickAss.jar
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          New-Item -ItemType Directory -Force -Path ka_dl, ka_out | Out-Null
+          $urls = @(
+            'https://theweb.dk/KickAssembler/KickAssembler.zip',
+            'http://theweb.dk/KickAssembler/KickAssembler.zip'
+          )
+          $ok = $false
+          for ($i = 0; $i -lt 4; $i++) {
+            $u = $urls[$i % $urls.Length]
+            try {
+              Invoke-WebRequest -Uri $u -OutFile ka_dl/ka.zip -Headers @{ 'User-Agent' = 'Mozilla/5.0 (C64U-Studio-CI)' } -TimeoutSec 30
+              Expand-Archive -Path ka_dl/ka.zip -DestinationPath ka_dl/ex -Force
+              $jar = Get-ChildItem -Path ka_dl/ex -Recurse -Filter 'KickAss.jar' | Select-Object -First 1
+              if ($jar) {
+                Copy-Item $jar.FullName -Destination ka_out/KickAss.jar -Force
+                $ok = $true
+                break
+              }
+            } catch {
+              Write-Host "Attempt $($i + 1) from $u failed: $_"
+              Start-Sleep -Seconds (2 * ($i + 1))
+            }
+          }
+          if (-not $ok) { throw 'Failed to download valid KickAssembler.zip' }
+          Get-Item ka_out/KickAss.jar | Select-Object Name, Length
+
+      - name: Upload KickAss.jar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kickass-jar
+          path: ka_out/KickAss.jar
+          if-no-files-found: error
+
   build:
     name: Build (${{ matrix.label }})
+    needs: fetch-kickass
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -63,54 +104,17 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Download verified KickAss.jar artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kickass-jar
+          path: tools/kickassembler
+
       - name: Bundle KickAssembler, Portable JRE (jlink) & Native Oscar64
         shell: bash
         run: |
           set -euo pipefail
-          # 1. KickAssembler (KickAss.jar) — use workspace-relative temp dir (works on Windows Git Bash + Linux + macOS)
-          if [ ! -f tools/kickassembler/KickAss.jar ]; then
-            uv run --no-project python - <<'PY'
-          import pathlib, shutil, time, urllib.request, zipfile
-
-          ka_urls = [
-              "https://theweb.dk/KickAssembler/KickAssembler.zip",
-              "http://theweb.dk/KickAssembler/KickAssembler.zip",
-          ]
-          tmp = pathlib.Path(".ci_ka_dl")
-          if tmp.exists():
-              shutil.rmtree(tmp)
-          tmp.mkdir(parents=True, exist_ok=True)
-          zp = tmp / "ka.zip"
-          last_err = None
-          for attempt in range(4):
-              url = ka_urls[attempt % len(ka_urls)]
-              try:
-                  req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (C64U-Studio-CI)"})
-                  with urllib.request.urlopen(req, timeout=30) as resp:
-                      data = resp.read()
-                  zp.write_bytes(data)
-                  if zipfile.is_zipfile(zp):
-                      break
-                  last_err = f"Non-zip response from {url} ({len(data)} bytes)"
-              except Exception as exc:
-                  last_err = str(exc)
-              time.sleep(2 * (attempt + 1))
-          else:
-              raise RuntimeError(f"Failed to download valid KickAssembler.zip: {last_err}")
-
-          ex = tmp / "ex"
-          with zipfile.ZipFile(zp) as zf:
-              zf.extractall(ex)
-          jar = next(ex.rglob("KickAss.jar"), None)
-          if not jar:
-              raise RuntimeError("KickAss.jar not found inside KickAssembler.zip")
-          dst = pathlib.Path("tools/kickassembler")
-          dst.mkdir(parents=True, exist_ok=True)
-          shutil.copy2(jar, dst / "KickAss.jar")
-          shutil.rmtree(tmp, ignore_errors=True)
-          print("Bundled KickAssembler:", dst / "KickAss.jar")
-          PY
-          fi
+          # 1. Verify KickAssembler (KickAss.jar)
           test -f tools/kickassembler/KickAss.jar
 
           # 2. Compact self-contained Java 21 runtime via jlink (zero system Java needed!)
