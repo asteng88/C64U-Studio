@@ -1122,6 +1122,57 @@ def test_macos_basic_readonly_build_and_java_cc65_toolchain_bundling(
         assert tok in wf_txt
 
 
+def test_windows_deferred_onedir_update_handles_winerror_32(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Windows WinError 32 on locked onedir folder falls back cleanly to a detached post-exit swapper."""
+    import os
+    import sys as _sys
+    from c64u_studio import updater as upd_mod
+
+    app_dir = tmp_path / "C64U-Studio"
+    app_dir.mkdir()
+    cur_exe = app_dir / "C64U-Studio.exe"
+    cur_exe.write_bytes(b"OLD_EXE")
+
+    dl_zip = tmp_path / "C64U-Studio-v0.3.6-windows-x64.zip"
+    with zipfile.ZipFile(dl_zip, "w") as zf:
+        zf.writestr("C64U-Studio/C64U-Studio.exe", b"NEW_EXE_036")
+        zf.writestr("C64U-Studio/VERSION", "0.3.6\n")
+
+    orig_replace = os.replace
+
+    def _locked_replace(src, dst):
+        if Path(src).resolve() == app_dir.resolve() and str(dst).endswith(".old"):
+            err = PermissionError(13, "The process cannot access the file because it is being used by another process")
+            err.winerror = 32  # type: ignore[attr-defined]
+            raise err
+        return orig_replace(src, dst)
+
+    launched_cmds: list[list[str]] = []
+    monkeypatch.setattr(_sys, "platform", "win32")
+    monkeypatch.setattr(upd_mod.os, "replace", _locked_replace)
+    monkeypatch.setattr(upd_mod.subprocess, "Popen", lambda cmd, **_kw: launched_cmds.append([str(c) for c in cmd]) or mock.Mock())
+
+    result_exe = replace_executable_in_place(dl_zip, current_exe=cur_exe, schedule_cleanup=True)
+    assert result_exe == cur_exe.resolve()
+    assert upd_mod.last_update_deferred_relaunch() is True
+
+    staged_new = app_dir.with_name("C64U-Studio.new")
+    assert staged_new.is_dir()
+    assert (staged_new / "C64U-Studio.exe").read_bytes() == b"NEW_EXE_036"
+    assert len(launched_cmds) == 1
+    assert launched_cmds[0][0].lower() == "cmd.exe"
+    swap_script = Path(launched_cmds[0][2])
+    assert swap_script.is_file()
+    script_txt = swap_script.read_text(encoding="utf-8")
+    assert "tasklist /FI" in script_txt
+    assert "move /Y" in script_txt
+    assert "C64U-Studio.exe" in script_txt
+    swap_script.unlink(missing_ok=True)
+
+
+
 
 
 

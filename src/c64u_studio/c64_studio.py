@@ -3956,14 +3956,27 @@ class C64StudioApp:
         self.find_var = tk.StringVar(master=self.root)
 
         # Right-click context menu shared across code editors
+        accel_mod = "Cmd" if sys.platform == "darwin" else "Ctrl"
         self._modern_editor_menu = mtk.Menu(self.root, width=220)
+        self._modern_editor_menu.add_command(
+            "Select All",
+            command=self.action_select_all_editor,
+            icon="check",
+            accelerator=f"{accel_mod}+A",
+        )
+        self._modern_editor_menu.add_command(
+            "Clear Editor",
+            command=self.action_clear_active_editor,
+            icon="trash",
+        )
+        self._modern_editor_menu.add_separator()
         self._modern_editor_menu.add_command(
             "Toggle Comment",
             command=lambda: self.action_toggle_asm_comment() if self._is_asm_view_active() else self.action_toggle_source_comment(),
             icon="code",
-            accelerator="Ctrl+/",
+            accelerator=f"{accel_mod}+/",
         )
-        self._modern_editor_menu.add_command("Find / Go to Line", command=self.action_focus_find, icon="search", accelerator="Ctrl+F")
+        self._modern_editor_menu.add_command("Find / Go to Line", command=self.action_focus_find, icon="search", accelerator=f"{accel_mod}+F")
         self._modern_editor_menu.add_separator()
         self._modern_editor_menu.add_command("Step Debugger", command=self.action_open_debugger, icon="bug", accelerator="F9")
         self._modern_editor_menu.add_command("Branch & Jump Viewer", command=self.action_open_branch_viewer, icon="layers", accelerator="Ctrl+Shift+B")
@@ -4087,6 +4100,7 @@ class C64StudioApp:
         self.py_text.bind("<<Modified>>", self._on_py_modified_event)
         self.py_text.bind("<ButtonRelease-1>", self._on_py_cursor_move)
         self.py_text.bind("<Control-slash>", lambda _e: self.action_toggle_source_comment())
+        self._bind_editor_standard_keys(self.py_text, is_asm=False)
         self._modern_editor_menu.bind_context(self.py_text)
 
         # View B: 6502 ASM Editor + Label Sidebar
@@ -4286,6 +4300,7 @@ class C64StudioApp:
         self.asm_text.bind("<ButtonRelease-1>", self._on_asm_cursor_move)
         self.asm_text.bind("<Control-slash>", lambda _e: self.action_toggle_asm_comment())
         self.asm_text.bind("<Return>", self._on_asm_return_autoindent)
+        self._bind_editor_standard_keys(self.asm_text, is_asm=True)
         self._modern_editor_menu.bind_context(self.asm_text)
 
         # --- TAB 2: BUILD & DMA LOG ---
@@ -6587,6 +6602,153 @@ class C64StudioApp:
         self._write_log("✓ Promoted generated 6502 Assembly to primary editable .ASM buffer.")
         self.notify("EDITING CONVERTED 6502 .ASM DIRECTLY")
 
+    def _focus_editor_after_switch(self, widget: tk.Text) -> None:
+        """Reliably restore keyboard focus to an editor widget (including after macOS dropdown popups)."""
+        def _do_focus() -> None:
+            if not self.root.winfo_exists() or not widget.winfo_exists():
+                return
+            try:
+                if sys.platform == "darwin":
+                    self.root.focus_force()
+                widget.focus_set()
+                if widget.index(tk.INSERT) == "1.0" and widget.get("1.0", "end-1c"):
+                    widget.see("1.0")
+            except tk.TclError:
+                pass
+
+        _do_focus()
+        if getattr(self, "_in_mainloop", False):
+            try:
+                self.root.after_idle(_do_focus)
+            except tk.TclError:
+                pass
+
+    def _on_editor_after_edit(self, widget: tk.Text, *, is_asm: bool) -> None:
+        try:
+            widget.edit_modified(True)
+        except tk.TclError:
+            pass
+        if is_asm:
+            self._on_asm_changed()
+            self._on_asm_modified_event()
+        else:
+            self._on_py_changed()
+            self._on_py_modified_event()
+
+    def _on_editor_select_all(self, widget: tk.Text, _event=None) -> str:
+        try:
+            widget.tag_remove("sel", "1.0", tk.END)
+            end_idx = widget.index("end-1c")
+            if end_idx != "1.0":
+                widget.tag_add("sel", "1.0", end_idx)
+                widget.mark_set(tk.INSERT, end_idx)
+                widget.see(tk.INSERT)
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _on_editor_delete_key(self, widget: tk.Text, *, is_asm: bool, _event=None):
+        """Delete active selection explicitly (fixes macOS Aqua Tk refusing BackSpace on selected sample code)."""
+        try:
+            sel = widget.tag_ranges("sel")
+            if sel:
+                widget.delete(sel[0], sel[1])
+                self._on_editor_after_edit(widget, is_asm=is_asm)
+                return "break"
+        except tk.TclError:
+            pass
+        return None
+
+    def _bind_editor_standard_keys(self, widget: tk.Text, *, is_asm: bool) -> None:
+        """Bind cross-platform Select All, selection deletion, and macOS Command editing shortcuts.
+
+        On macOS Aqua Tk, `<Command-a>` is not bound by default without a native Edit menu,
+        selecting up to `'end'` includes Tk's trailing newline (which can break `<BackSpace>`),
+        and `<BackSpace>`/`<Delete>` on selected text can be ignored after dropdown focus changes.
+        """
+        def _select_all(_event=None) -> str:
+            return self._on_editor_select_all(widget, _event)
+
+        def _delete_selection_or_default(_event=None):
+            return self._on_editor_delete_key(widget, is_asm=is_asm, _event=_event)
+
+        def _delete_to_line_start(_event=None) -> str:
+            try:
+                sel = widget.tag_ranges("sel")
+                if sel:
+                    widget.delete(sel[0], sel[1])
+                else:
+                    widget.delete("insert linestart", tk.INSERT)
+                self._on_editor_after_edit(widget, is_asm=is_asm)
+            except tk.TclError:
+                pass
+            return "break"
+
+        def _gen_virtual(v_ev: str) -> str:
+            try:
+                widget.event_generate(v_ev)
+            except tk.TclError:
+                pass
+            return "break"
+
+        for seq in ("<Control-a>", "<Control-A>"):
+            widget.bind(seq, _select_all)
+        widget.bind("<BackSpace>", _delete_selection_or_default)
+        widget.bind("<Delete>", _delete_selection_or_default)
+        if sys.platform == "darwin":
+            for seq, handler in (
+                ("<Command-a>", _select_all),
+                ("<Command-A>", _select_all),
+                ("<Command-BackSpace>", _delete_to_line_start),
+                ("<Command-slash>", lambda _e: (self.action_toggle_asm_comment() if is_asm else self.action_toggle_source_comment(), "break")[1]),
+                ("<Command-c>", lambda _e: _gen_virtual("<<Copy>>")),
+                ("<Command-C>", lambda _e: _gen_virtual("<<Copy>>")),
+                ("<Command-x>", lambda _e: _gen_virtual("<<Cut>>")),
+                ("<Command-X>", lambda _e: _gen_virtual("<<Cut>>")),
+                ("<Command-v>", lambda _e: _gen_virtual("<<Paste>>")),
+                ("<Command-V>", lambda _e: _gen_virtual("<<Paste>>")),
+                ("<Command-z>", lambda _e: _gen_virtual("<<Undo>>")),
+                ("<Command-Z>", lambda _e: _gen_virtual("<<Redo>>")),
+                ("<Command-Shift-z>", lambda _e: _gen_virtual("<<Redo>>")),
+                ("<Command-Shift-Z>", lambda _e: _gen_virtual("<<Redo>>")),
+                ("<Command-y>", lambda _e: _gen_virtual("<<Redo>>")),
+            ):
+                try:
+                    widget.bind(seq, handler)
+                except tk.TclError:
+                    pass
+
+    def action_select_all_editor(self) -> None:
+        """Select all text in the currently active code editor."""
+        widget = self.asm_text if self._is_asm_view_active() else self.py_text
+        try:
+            widget.focus_set()
+            widget.tag_remove("sel", "1.0", tk.END)
+            end_idx = widget.index("end-1c")
+            if end_idx != "1.0":
+                widget.tag_add("sel", "1.0", end_idx)
+                widget.mark_set(tk.INSERT, end_idx)
+        except tk.TclError:
+            pass
+
+    def action_clear_active_editor(self) -> None:
+        """Clear all text in the currently active code editor cleanly."""
+        is_asm = self._is_asm_view_active()
+        widget = self.asm_text if is_asm else self.py_text
+        try:
+            widget.focus_set()
+            widget.delete("1.0", tk.END)
+            widget.mark_set(tk.INSERT, "1.0")
+            widget.edit_modified(True)
+        except tk.TclError:
+            pass
+        if is_asm:
+            self._on_asm_changed()
+            self._on_asm_modified_event()
+        else:
+            self._on_py_changed()
+            self._on_py_modified_event()
+
     def action_select_language(self, lang: str) -> None:
         """Switch active C64 Studio single-screen editor language between 'asm', 'c', 'py', 'basic', and 'sid'."""
         norm = lang.lower().strip()
@@ -6594,6 +6756,13 @@ class C64StudioApp:
             norm = "basic"
         if norm not in {"asm", "c", "py", "basic", "sid"}:
             return
+        sample_templates = {
+            NEW_PY_TEMPLATE.strip(),
+            NEW_C_TEMPLATE.strip(),
+            NEW_BASIC_TEMPLATE.strip(),
+            NEW_ASM_TEMPLATE.strip(),
+            NEW_SID_TEMPLATE.strip(),
+        }
         if norm == "sid":
             curr_asm = self.asm_text.get("1.0", "end-1c")
             if "C64U_SID_METADATA:" not in curr_asm and not self.last_sid_path:
@@ -6616,7 +6785,7 @@ class C64StudioApp:
                 self._sync_active_tab_from_widgets()
             self.switch_tab("tab-asm")
             self._update_mode_badge()
-            self.asm_text.focus_set()
+            self._focus_editor_after_switch(self.asm_text)
             self.notify("C64 STUDIO LANGUAGE MODE: SID (.SID)")
             return
 
@@ -6644,11 +6813,12 @@ class C64StudioApp:
                 self.agy_lang_var.set("asm")
                 self._sync_active_tab_from_widgets()
             self.switch_tab("tab-asm")
-            self.asm_text.focus_set()
+            self._focus_editor_after_switch(self.asm_text)
         elif norm == "basic":
             curr_lhs = self.py_text.get("1.0", "end-1c").strip()
             looks_other = (
                 not curr_lhs
+                or curr_lhs in sample_templates
                 or "#include" in curr_lhs
                 or "border_color(" in curr_lhs
                 or "while True:" in curr_lhs
@@ -6672,11 +6842,17 @@ class C64StudioApp:
                 self._highlight_py_editor()
                 self._sync_active_tab_from_widgets()
             self.switch_tab("tab-asm")
-            self.py_text.focus_set()
+            self._focus_editor_after_switch(self.py_text)
         else:
             curr_lhs = self.py_text.get("1.0", "end-1c").strip()
             if norm == "c":
-                if not curr_lhs or "border_color(" in curr_lhs or "while True:" in curr_lhs or "PRINT " in curr_lhs.upper():
+                if (
+                    not curr_lhs
+                    or curr_lhs in sample_templates
+                    or "border_color(" in curr_lhs
+                    or "while True:" in curr_lhs
+                    or "PRINT " in curr_lhs.upper()
+                ):
                     tab = self._open_or_reuse_untitled_tab("untitled.c")
                     self._begin_load("c", None)
                     self.file_mode = "c"
@@ -6695,7 +6871,7 @@ class C64StudioApp:
                     self._highlight_py_editor()
                     self._sync_active_tab_from_widgets()
             else:
-                if not curr_lhs or "#include" in curr_lhs or "PRINT " in curr_lhs.upper():
+                if not curr_lhs or curr_lhs in sample_templates or "#include" in curr_lhs or "PRINT " in curr_lhs.upper():
                     tab = self._open_or_reuse_untitled_tab("untitled.py")
                     self._begin_load("python", None)
                     self.file_mode = "py"
@@ -6713,7 +6889,7 @@ class C64StudioApp:
                     self._highlight_py_editor()
                     self._sync_active_tab_from_widgets()
             self.switch_tab("tab-asm")
-            self.py_text.focus_set()
+            self._focus_editor_after_switch(self.py_text)
 
         self._update_mode_badge()
         self.notify(f"C64 STUDIO LANGUAGE MODE: {norm.upper()}")
@@ -7428,6 +7604,24 @@ class C64StudioApp:
         self.root.bind("<Control-n>", lambda _e: self.action_new_asm_template())
         self.root.bind("<Control-f>", lambda _e: self.action_focus_find())
         self.root.bind("<Control-q>", lambda _e: self.action_quit())
+
+        # Native macOS Command-key equivalents for global shortcuts
+        if sys.platform == "darwin":
+            for seq, handler in (
+                ("<Command-s>", lambda _e: self.action_save_file()),
+                ("<Command-S>", lambda _e: self.action_save_all_files()),
+                ("<Command-w>", lambda _e: self.action_close_active_tab()),
+                ("<Command-k>", lambda _e: self.action_open_agy_setup()),
+                ("<Command-Shift-P>", lambda _e: self.action_open_command_palette()),
+                ("<Command-Shift-p>", lambda _e: self.action_open_command_palette()),
+                ("<Command-comma>", lambda _e: self.action_open_settings()),
+                ("<Command-f>", lambda _e: self.action_focus_find()),
+                ("<Command-q>", lambda _e: self.action_quit()),
+            ):
+                try:
+                    self.root.bind(seq, handler)
+                except tk.TclError:
+                    pass
 
         self.root.bind("<Alt-f>", lambda _e: self.action_focus_submenu("file"))
         self.root.bind("<Alt-b>", lambda _e: self.action_focus_submenu("build"))

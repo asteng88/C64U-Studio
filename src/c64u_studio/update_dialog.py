@@ -25,6 +25,7 @@ from .updater import (
     ReleaseInfo,
     download_update_asset,
     is_frozen_executable,
+    last_update_deferred_relaunch,
     relaunch_executable,
     replace_executable_in_place,
 )
@@ -339,7 +340,8 @@ class UpdateDialog:
             new_exe = replace_executable_in_place(downloaded_asset)
             if self._on_prepare_relaunch is not None:
                 self._on_prepare_relaunch()
-            relaunch_executable(new_exe)
+            if not last_update_deferred_relaunch():
+                relaunch_executable(new_exe)
             self.dlg.after(50, lambda: self.parent.root.destroy())
         except Exception as exc:
             self._on_error(str(exc))

@@ -670,7 +670,8 @@ class ModernCombobox(tk.Canvas, ThemedWidgetMixin):
         self._redraw()
 
     def _close_popup(self) -> None:
-        if self._popup is not None and self._popup.winfo_exists():
+        had_popup = self._popup is not None and self._popup.winfo_exists()
+        if had_popup and self._popup is not None:
             try:
                 self._popup.destroy()
             except tk.TclError:
@@ -678,6 +679,18 @@ class ModernCombobox(tk.Canvas, ThemedWidgetMixin):
         self._popup = None
         if self.winfo_exists():
             self._redraw()
+            # On macOS Cocoa/Aqua Tk, destroying an overrideredirect Toplevel that called
+            # focus_force() can detach key-window focus from the parent window unless restored.
+            if had_popup:
+                try:
+                    import sys as _sys
+
+                    if _sys.platform == "darwin":
+                        top = self.winfo_toplevel()
+                        if top.winfo_exists():
+                            top.focus_force()
+                except tk.TclError:
+                    pass
 
     def _toggle_popup(self) -> None:
         if self._state == "disabled":

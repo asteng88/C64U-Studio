@@ -517,6 +517,92 @@ def _extract_archive_to(archive_path: Path, dest_dir: Path) -> Path:
     return dest_dir
 
 
+_LAST_REPLACE_DEFERRED_RELAUNCH: bool = False
+
+
+def last_update_deferred_relaunch() -> bool:
+    """Return True if the last `replace_executable_in_place()` scheduled a post-exit swap & relaunch."""
+    return bool(_LAST_REPLACE_DEFERRED_RELAUNCH)
+
+
+def _schedule_windows_dir_swap(
+    *,
+    app_dir: Path,
+    staged_dir: Path,
+    backup_dir: Path,
+    exe_name: str,
+    downloaded_archive: Optional[Path] = None,
+    wait_pid: Optional[int] = None,
+) -> Path:
+    """Launch a detached hidden Windows helper script that swaps a locked onedir bundle after exit.
+
+    Windows forbids renaming a directory containing a running `.exe` or loaded `.dll`s
+    (`WinError 32`). This helper waits for the current Studio PID to exit, moves
+    ``app_dir -> backup_dir`` and ``staged_dir -> app_dir`` (rolling back on failure),
+    deletes ``backup_dir``, relaunches the updated executable, and removes itself.
+    """
+    pid = int(os.getpid() if wait_pid is None else wait_pid)
+    script_path = Path(tempfile.gettempdir()) / f"c64u_apply_update_{pid}.cmd"
+    exe_path = app_dir / exe_name
+    dl_del = f'del /F /Q "{downloaded_archive}" >nul 2>&1\r\n' if downloaded_archive is not None else ""
+
+    script_body = (
+        "@echo off\r\n"
+        "setlocal enableextensions\r\n"
+        f'set "APP_DIR={app_dir}"\r\n'
+        f'set "NEW_DIR={staged_dir}"\r\n'
+        f'set "OLD_DIR={backup_dir}"\r\n'
+        f'set "EXE_PATH={exe_path}"\r\n'
+        "REM Wait up to 30 seconds for running C64U Studio PID to exit and release DLL locks\r\n"
+        "for /L %%I in (1,1,60) do (\r\n"
+        f'  tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
+        "  if errorlevel 1 goto :do_swap\r\n"
+        "  ping -n 1 -w 500 127.0.0.1 >nul\r\n"
+        ")\r\n"
+        ":do_swap\r\n"
+        'if exist "%OLD_DIR%" rmdir /S /Q "%OLD_DIR%" >nul 2>&1\r\n'
+        "REM Retry directory rename while Windows finishes releasing file handles\r\n"
+        "set SWAPPED=0\r\n"
+        "for /L %%R in (1,1,20) do (\r\n"
+        '  move /Y "%APP_DIR%" "%OLD_DIR%" >nul 2>&1\r\n'
+        '  if not exist "%APP_DIR%" (\r\n'
+        "    set SWAPPED=1\r\n"
+        "    goto :move_new\r\n"
+        "  )\r\n"
+        "  ping -n 1 -w 500 127.0.0.1 >nul\r\n"
+        ")\r\n"
+        "if %SWAPPED%==0 goto :fallback_launch\r\n"
+        ":move_new\r\n"
+        'move /Y "%NEW_DIR%" "%APP_DIR%" >nul 2>&1\r\n'
+        'if not exist "%EXE_PATH%" (\r\n'
+        "  REM Roll back if moving the new directory failed\r\n"
+        '  if exist "%OLD_DIR%" move /Y "%OLD_DIR%" "%APP_DIR%" >nul 2>&1\r\n'
+        "  goto :fallback_launch\r\n"
+        ")\r\n"
+        'if exist "%OLD_DIR%" rmdir /S /Q "%OLD_DIR%" >nul 2>&1\r\n'
+        f"{dl_del}"
+        ":fallback_launch\r\n"
+        'if exist "%EXE_PATH%" start "" "%EXE_PATH%"\r\n'
+        'del /F /Q "%~f0" >nul 2>&1\r\n'
+    )
+    script_path.write_text(script_body, encoding="utf-8", newline="")
+
+    flags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    )
+    subprocess.Popen(
+        ["cmd.exe", "/C", str(script_path)],
+        creationflags=flags,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+    return script_path
+
+
 def replace_executable_in_place(
     new_asset_path: Path,
     current_exe: Optional[Path] = None,
@@ -526,7 +612,14 @@ def replace_executable_in_place(
     """
     Replace the running frozen executable (or onedir bundle when given a ``.zip``/``.tar.gz``)
     in-place with atomic rollback across Windows, Linux, and macOS.
+
+    On Windows, when replacing a locked running onedir bundle directory (`WinError 32`),
+    stages the extracted update beside the install folder and launches a detached post-exit
+    swapper script so the update completes cleanly as soon as the current process exits.
     """
+    global _LAST_REPLACE_DEFERRED_RELAUNCH
+    _LAST_REPLACE_DEFERRED_RELAUNCH = False
+
     src = Path(new_asset_path)
     if not src.is_file():
         raise FileNotFoundError("Downloaded update file does not exist.")
@@ -536,17 +629,36 @@ def replace_executable_in_place(
 
     # Archive update (onedir PyInstaller bundle: .zip / .tar.gz)
     if low.endswith((".zip", ".tar.gz", ".tgz")):
-        app_dir = target.parent
+        is_macos_app = (
+            sys.platform == "darwin"
+            and target.parent.name == "MacOS"
+            and target.parent.parent.name == "Contents"
+            and target.parent.parent.parent.suffix.lower() == ".app"
+        )
+        app_dir = target.parent.parent.parent if is_macos_app else target.parent
         staging_root = Path(tempfile.mkdtemp(prefix="c64u_stage_", dir=str(app_dir.parent)))
+        keep_staging = False
         try:
             extracted_dir = _extract_archive_to(src, staging_root)
-            new_bin = extracted_dir / target.name
-            if not new_bin.is_file():
-                # Look for matching binary name anywhere inside extracted tree
-                matches = [p for p in extracted_dir.rglob(target.name) if p.is_file()]
-                if matches:
-                    new_bin = matches[0]
-                    extracted_dir = new_bin.parent
+            if is_macos_app:
+                # Locate extracted C64U-Studio.app bundle
+                if extracted_dir.suffix.lower() == ".app":
+                    new_bundle = extracted_dir
+                else:
+                    apps = [p for p in extracted_dir.rglob("*.app") if p.is_dir()]
+                    if not apps:
+                        raise RuntimeError(f"Update archive did not contain '{app_dir.name}'.")
+                    new_bundle = apps[0]
+                new_bin = new_bundle / "Contents" / "MacOS" / target.name
+                extracted_dir = new_bundle
+            else:
+                new_bin = extracted_dir / target.name
+                if not new_bin.is_file():
+                    # Look for matching binary name anywhere inside extracted tree
+                    matches = [p for p in extracted_dir.rglob(target.name) if p.is_file()]
+                    if matches:
+                        new_bin = matches[0]
+                        extracted_dir = new_bin.parent
             if not new_bin.is_file():
                 raise RuntimeError(f"Update archive did not contain '{target.name}'.")
             if sys.platform != "win32":
@@ -555,7 +667,26 @@ def replace_executable_in_place(
             backup_dir = old_backup_path(app_dir)
             if backup_dir.exists():
                 shutil.rmtree(backup_dir, ignore_errors=True)
-            os.replace(app_dir, backup_dir)
+            try:
+                os.replace(app_dir, backup_dir)
+            except OSError as exc:
+                # Windows locks the directory containing the running .exe / loaded DLLs (WinError 32 / 5).
+                # Move the extracted update to `<app_dir>.new` and complete the swap right after exit!
+                if sys.platform == "win32" and (getattr(exc, "winerror", None) in (5, 32) or isinstance(exc, PermissionError)):
+                    staged_new = app_dir.with_name(app_dir.name + ".new")
+                    if staged_new.exists():
+                        shutil.rmtree(staged_new, ignore_errors=True)
+                    os.replace(extracted_dir, staged_new)
+                    _schedule_windows_dir_swap(
+                        app_dir=app_dir,
+                        staged_dir=staged_new,
+                        backup_dir=backup_dir,
+                        exe_name=target.name,
+                        downloaded_archive=src,
+                    )
+                    _LAST_REPLACE_DEFERRED_RELAUNCH = True
+                    return (app_dir / target.name).resolve()
+                raise
             try:
                 os.replace(extracted_dir, app_dir)
             except Exception:
@@ -564,9 +695,10 @@ def replace_executable_in_place(
                 raise
             if schedule_cleanup:
                 _schedule_delete_old_backup(backup_dir)
-            return (app_dir / target.name).resolve()
+            return ((app_dir / "Contents" / "MacOS" / target.name) if is_macos_app else (app_dir / target.name)).resolve()
         finally:
-            shutil.rmtree(staging_root, ignore_errors=True)
+            if not keep_staging:
+                shutil.rmtree(staging_root, ignore_errors=True)
 
     # Single-file executable swap
     backup = old_backup_path(target)

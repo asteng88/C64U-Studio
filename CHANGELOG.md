@@ -4,6 +4,19 @@ All notable changes to **C64U Studio** are documented in this file.
 
 ---
 
+## [0.3.7] — 2026-12-19 — Windows Deferred In-App Self-Updater & macOS Editor Deletion Fix
+
+### Fixes
+- **Windows In-App Auto-Updater (`[WinError 32]` Fix)**:
+  - Updated `replace_executable_in_place()` (`updater.py`) and `UpdateDialog` (`update_dialog.py`) to detect locked running Windows onedir directories (`WinError 32`), stage the extracted release to `<install_dir>.new`, and launch a detached hidden post-exit swapper script that waits for Studio to exit, swaps the directories cleanly with automatic rollback, removes `.old`, and relaunches `C64U-Studio.exe`.
+  - Also updated macOS in-app archive replacement to swap the complete `C64U-Studio.app` bundle cleanly.
+- **macOS Editor Sample-Code Deletion, Focus Handoff & Native `Cmd` Shortcuts**:
+  - Fixed `ModernCombobox._close_popup()` (`modernttk/widgets/inputs.py`) to restore parent key-window focus on macOS Cocoa/Aqua after closing the language dropdown popup, plus added `_focus_editor_after_switch()` in `action_select_language()`.
+  - Added cross-platform Select All (`Cmd+A` / `Ctrl+A` selecting `"1.0"` to `"end-1c"`), explicit selection deletion on `<BackSpace>` and `<Delete>`, `Cmd+BackSpace` (delete to start of line), native macOS `Cmd+C/X/V/Z/Shift+Z/S/F/W/Q` shortcuts, and right-click **Select All** / **Clear Editor** items.
+  - Updated `action_select_language()` to cleanly replace unmodified sample templates when switching between languages.
+
+---
+
 ## [0.3.6] — 2026-12-19 — Batteries-Included 3-OS Toolchains, macOS Fixes & Rock-Solid C64U Networking
 
 ### Highlights & Fixes

@@ -681,6 +681,37 @@ def test_editor_typing_fast_path_and_viewport_highlighting(modern_root, isolated
                 setattr(app, attr, None)
 
 
+@pytest.mark.skipif(not HAS_MODERNTTK, reason="ModernTtk must be installed")
+def test_editor_select_all_delete_and_language_switch_sample_clear(modern_root, isolated_settings):
+    """Verify Select All + BackSpace/Delete and Clear Editor cleanly remove sample code after language switches."""
+    app = C64StudioApp(root=modern_root, skip_boot=True, start_maximized=False)
+    modern_root.update_idletasks()
+
+    # Switch to BASIC V2 -> sample template populates py_text
+    app._modern_lang_combo.set("BASIC V2", notify=True)
+    modern_root.update_idletasks()
+    assert app.file_mode == "basic"
+    assert app.py_text.get("1.0", "end-1c").strip()
+
+    # Select All + BackSpace handler removes all sample code cleanly
+    assert app._on_editor_select_all(app.py_text) == "break"
+    sel = app.py_text.tag_ranges("sel")
+    assert sel and str(sel[0]) == "1.0"
+    assert app._on_editor_delete_key(app.py_text, is_asm=False) == "break"
+    modern_root.update_idletasks()
+    assert app.py_text.get("1.0", "end-1c") == ""
+
+    # Switch to ASM (6502) -> sample template populates asm_text, Clear Editor wipes it cleanly
+    app._modern_lang_combo.set("ASM (6502)", notify=True)
+    modern_root.update_idletasks()
+    assert app.file_mode == "asm"
+    assert app.asm_text.get("1.0", "end-1c").strip()
+    app.action_clear_active_editor()
+    modern_root.update_idletasks()
+    assert app.asm_text.get("1.0", "end-1c") == ""
+
+
+
 
 
 
