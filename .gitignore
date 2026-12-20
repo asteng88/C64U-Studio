@@ -61,3 +61,4 @@ example_games/
 
 # GAME CHECK reports (tools/gamecheck)
 *_check.txt
+BUILD_ERRORS.md

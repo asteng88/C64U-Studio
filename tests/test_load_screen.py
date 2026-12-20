@@ -199,28 +199,49 @@ def test_load_screen_studio_window_and_ide_integration(tk_root, tmp_path: Path, 
     assert ls_win.win is not None and ls_win.win.winfo_exists()
     assert ls_win._last_result is not None
     assert len(ls_win._last_result.binary_data) == 10003
-    # Verify C64 logo UI was removed and credit/prompt defaults are active
+    # Verify showcase header badges, prompt, shadow & 3D checkboxes are wired and active by default
     assert not hasattr(ls_win, "var_logo")
-    assert ls_win.var_credit.get() == "BUILT WITH C64U-STUDIO"
-    assert ls_win.var_subtitle.get() == "PRESS ANY KEY"
+    assert ls_win.var_made_on.get() is True
+    assert ls_win.var_header_c64_logo.get() is True
+    assert ls_win.var_made_for_u.get() is True
+    assert ls_win.var_bottom_prompt.get() is True
+    assert ls_win.var_title_shadow.get() is True
+    assert ls_win.var_title_3d.get() is True
+    assert ls_win.var_subtitle.get() == "PRESS ANY KEY OR FIRE TO START"
     cfg_ui = ls_win.current_config()
     assert cfg_ui.commodore_logo == "Off"
-    assert cfg_ui.credit_text == "BUILT WITH C64U-STUDIO"
-    assert cfg_ui.subtitle_text == "PRESS ANY KEY"
+    assert cfg_ui.show_made_on_badge is True
+    assert cfg_ui.show_header_c64_logo is True
+    assert cfg_ui.show_made_for_u_badge is True
+    assert cfg_ui.show_bottom_prompt is True
+    assert cfg_ui.title_shadow is True
+    assert cfg_ui.title_3d is True
+    assert cfg_ui.subtitle_text == "PRESS ANY KEY OR FIRE TO START"
 
-    # Switch to Mixed Split mode (320px Hi-Res Title + Credit/Prompt + Koala Art) and recompute
+    # Switch to Mixed Split mode (320px Hi-Res Header + Title + Prompt + Koala Art) and recompute
     ls_win.var_mode.set("mixed")
     res_mx = ls_win.recompute_now()
     assert res_mx is not None and res_mx.mode == "mixed"
     assert len(res_mx.binary_data) == 10003
-    assert len(res_mx.hires_rows) >= 8  # Top title rows 0..4 + bottom credit/prompt rows 22..24
-    assert 22 in res_mx.hires_rows and 23 in res_mx.hires_rows and 24 in res_mx.hires_rows
+    assert len(res_mx.hires_rows) >= 11  # Header rows 0..3 + Top title rows 4..8 + bottom prompt rows 23..24
+    assert 0 in res_mx.hires_rows and 4 in res_mx.hires_rows and 23 in res_mx.hires_rows and 24 in res_mx.hires_rows
     assert "Mixed Split" in ls_win.var_metrics.get()
 
     # Switch to Hi-Res mode and recompute
     ls_win.var_mode.set("hires")
     res_hr = ls_win.recompute_now()
     assert res_hr is not None and len(res_hr.binary_data) == 9002
+
+    # Create a New Screen -> starts from a 100% blank C64 canvas (0 clashes, all black pixels, pen tool active)
+    assert hasattr(ls_win, "btn_new_screen")
+    ls_win.var_mode.set("koala")
+    res_blank = ls_win.action_create_new_screen()
+    assert res_blank is not None
+    assert res_blank.bg_color == 0
+    assert len(res_blank.clash_cells) == 0
+    assert all(px == 0 for row in res_blank.pixel_indices for px in row)
+    assert ls_win._imported_screen_path is None
+    assert ls_win._active_tool == "pen"
 
     # Send generated viewer ASM directly to the C64U Studio Editor
     ls_win.action_send_asm_to_editor()
@@ -515,3 +536,128 @@ def test_discover_game_load_screens_and_studio_auto_load(
 
     ls_win2.win.destroy()
     spr_win.close()
+
+
+@pytest.mark.parametrize("mode", ["koala", "mixed", "hires"])
+def test_showcase_header_badges_footer_3d_and_shadow_options(mode: str) -> None:
+    """Verify all 6 requested showcase checkboxes render pixel-exact, clash-free overlays and toggle cleanly."""
+    src = generate_procedural_retro_backdrop("Synthwave Horizon", width=640, height=400)
+    full_cfg = LoadScreenConfig(
+        mode=mode,
+        title_text="DODGEBALL '88",
+        subtitle_text="PRESS ANY KEY OR FIRE TO START",
+        show_made_on_badge=True,
+        show_header_c64_logo=True,
+        show_made_for_u_badge=True,
+        show_bottom_prompt=True,
+        title_shadow=True,
+        title_3d=True,
+    )
+    res_full = convert_to_c64_load_screen(src, full_cfg)
+    # Zero clashes on header (0..159), title band (160..359), and bottom prompt bar (920..999) in ALL modes!
+    assert not any(ci < 360 or ci >= 920 for ci in res_full.clash_cells)
+    if mode in ("koala", "mixed"):
+        assert len(res_full.clash_cells) == 0
+    cell_w = 4 if mode == "koala" else 8
+    rows = res_full.pixel_indices
+
+    # 1. Top-left MADE ON / C64U STUDIO badge (cyan top rule, white MADE ON, cyan C64U STUDIO, lt-blue bottom rule)
+    assert rows[2][2 * cell_w] == 3
+    assert rows[28][2 * cell_w] == 14
+    left_row1 = {rows[y][x] for y in range(8, 16) for x in range(cell_w, 16 * cell_w)}
+    left_row2 = {rows[y][x] for y in range(16, 24) for x in range(cell_w, 16 * cell_w)}
+    assert 1 in left_row1  # White MADE ON
+    assert 3 in left_row2  # Cyan C64U STUDIO
+
+    # 2. Top-center Commodore C= logo (Light Blue C-ring + Red top pennant + Light Blue bottom pennant)
+    logo_top_pennant = {rows[y][x] for y in range(9, 15) for x in range(20 * cell_w, 23 * cell_w)}
+    logo_bot_pennant = {rows[y][x] for y in range(17, 23) for x in range(20 * cell_w, 23 * cell_w)}
+    logo_c_ring = {rows[y][x] for y in range(4, 28) for x in range(17 * cell_w, 20 * cell_w)}
+    assert 2 in logo_top_pennant
+    assert 14 in logo_bot_pennant
+    assert 14 in logo_c_ring
+
+    # 3. Top-right MADE FOR U + 5-color C64 rainbow bar (Red 2, Orange 8, Yellow 7, Green 5, Cyan 3)
+    right_row1 = {rows[y][x] for y in range(8, 16) for x in range(24 * cell_w, 39 * cell_w)}
+    assert 7 in right_row1  # Yellow MADE FOR U
+    for idx, expected_col in enumerate((2, 8, 7, 5, 3)):
+        sx = (26 + idx * 2) * cell_w + 1
+        assert rows[19][sx] == expected_col
+
+    # 4. Bottom prompt bar (multi-color divider at y=187 + crisp white text on rows 24)
+    assert rows[187][2 * cell_w] == 14
+    assert rows[187][11 * cell_w] == 3
+    assert rows[187][20 * cell_w] == 1
+    footer_row24 = {rows[y][x] for y in range(192, 200) for x in range(res_full.width)}
+    assert 1 in footer_row24
+
+    # Turning off show_bottom_prompt removes the bottom prompt bar cleanly
+    no_prompt_res = convert_to_c64_load_screen(
+        src,
+        LoadScreenConfig(
+            mode=mode,
+            title_text="DODGEBALL '88",
+            subtitle_text="PRESS ANY KEY OR FIRE TO START",
+            show_made_on_badge=True,
+            show_header_c64_logo=True,
+            show_made_for_u_badge=True,
+            show_bottom_prompt=False,
+        ),
+    )
+    assert no_prompt_res.pixel_indices[187:200] != res_full.pixel_indices[187:200]
+
+    # 5 & 6. Main title 3D extrusion & drop shadow toggles each produce visibly distinct pixel outputs
+    res_flat = convert_to_c64_load_screen(
+        src,
+        LoadScreenConfig(
+            mode=mode,
+            title_text="DODGEBALL '88",
+            subtitle_text="PRESS ANY KEY OR FIRE TO START",
+            show_made_on_badge=True,
+            show_header_c64_logo=True,
+            show_made_for_u_badge=True,
+            show_bottom_prompt=True,
+            title_shadow=False,
+            title_3d=False,
+        ),
+    )
+    res_shd = convert_to_c64_load_screen(
+        src,
+        LoadScreenConfig(
+            mode=mode,
+            title_text="DODGEBALL '88",
+            subtitle_text="PRESS ANY KEY OR FIRE TO START",
+            show_made_on_badge=True,
+            show_header_c64_logo=True,
+            show_made_for_u_badge=True,
+            show_bottom_prompt=True,
+            title_shadow=True,
+            title_3d=False,
+        ),
+    )
+    res_3d = convert_to_c64_load_screen(
+        src,
+        LoadScreenConfig(
+            mode=mode,
+            title_text="DODGEBALL '88",
+            subtitle_text="PRESS ANY KEY OR FIRE TO START",
+            show_made_on_badge=True,
+            show_header_c64_logo=True,
+            show_made_for_u_badge=True,
+            show_bottom_prompt=True,
+            title_shadow=False,
+            title_3d=True,
+        ),
+    )
+    title_band_flat = res_flat.pixel_indices[32:68]
+    title_band_shd = res_shd.pixel_indices[32:68]
+    title_band_3d = res_3d.pixel_indices[32:68]
+    title_band_both = res_full.pixel_indices[32:68]
+    assert title_band_shd != title_band_flat
+    assert title_band_3d != title_band_flat
+    assert title_band_3d != title_band_shd
+    assert title_band_both != title_band_flat
+    for variant in (res_flat, res_shd, res_3d):
+        assert not any(ci < 360 or ci >= 920 for ci in variant.clash_cells)
+        if mode in ("koala", "mixed"):
+            assert len(variant.clash_cells) == 0

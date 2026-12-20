@@ -3643,7 +3643,7 @@ class C64StudioApp:
 
         self.btn_quick_run = StudioButton(
             self.ribbon_right,
-            text="▶ Send C64U [F5]",
+            text="Send C64U [F5]",
             icon="play",
             bootstyle="success-pill",
             height=30,

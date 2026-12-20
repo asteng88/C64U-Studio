@@ -190,9 +190,15 @@ class LoadScreenStudioWindow:
         self.var_style = tk.StringVar(master=win, value="1980s Arcade Box Art")
         self.var_title = tk.StringVar(master=win, value=self._default_game_title())
         self.var_credit = tk.StringVar(master=win, value="BUILT WITH C64U-STUDIO")
-        self.var_subtitle = tk.StringVar(master=win, value="PRESS ANY KEY")
+        self.var_subtitle = tk.StringVar(master=win, value="PRESS ANY KEY OR FIRE TO START")
         self.var_chrome = tk.StringVar(master=win, value="Classic 80s Chrome")
         self.var_title_pos = tk.StringVar(master=win, value="Top")
+        self.var_made_on = tk.BooleanVar(master=win, value=True)
+        self.var_header_c64_logo = tk.BooleanVar(master=win, value=True)
+        self.var_made_for_u = tk.BooleanVar(master=win, value=True)
+        self.var_bottom_prompt = tk.BooleanVar(master=win, value=True)
+        self.var_title_shadow = tk.BooleanVar(master=win, value=True)
+        self.var_title_3d = tk.BooleanVar(master=win, value=True)
         self.var_frame = tk.BooleanVar(master=win, value=False)
         self.var_mode = tk.StringVar(master=win, value="koala")
         self.var_dither = tk.StringVar(master=win, value="bayer")
@@ -225,6 +231,12 @@ class LoadScreenStudioWindow:
             self.var_subtitle,
             self.var_chrome,
             self.var_title_pos,
+            self.var_made_on,
+            self.var_header_c64_logo,
+            self.var_made_for_u,
+            self.var_bottom_prompt,
+            self.var_title_shadow,
+            self.var_title_3d,
             self.var_frame,
             self.var_dither,
             self.var_auto_clean,
@@ -518,6 +530,17 @@ class LoadScreenStudioWindow:
         )
         self.btn_generate_ai.pack(fill="x", pady=(0, 5))
 
+        self.btn_new_screen = StudioButton(
+            c_ai,
+            text="Create a New Screen",
+            icon="file_plus",
+            bootstyle="info-subtle-pill",
+            height=30,
+            padx=12,
+            command=self.action_create_new_screen,
+        )
+        self.btn_new_screen.pack(fill="x", pady=(0, 5))
+
         row_koala = mtk.Frame(c_ai, surface_role="surface")
         row_koala.pack(fill="x", pady=(0, 5))
         self.btn_detect_koala = StudioButton(
@@ -572,31 +595,17 @@ class LoadScreenStudioWindow:
             command=self.action_cycle_backdrop,
         ).pack(side="left", fill="x", expand=True)
 
-        # Card 2: 1980s Chrome Title & Bottom Text Lines
-        c_comp = _card("2. 1980s Chrome Title & Text Lines")
+        # Card 2: Showcase Header Badges, 3D Chrome Title & Bottom Prompt
+        c_comp = _card("2. Header Badges, 3D Chrome Title & Footer")
         row_t = mtk.Frame(c_comp, surface_role="surface")
         row_t.pack(fill="x", pady=(0, 5))
         mtk.Label(row_t, text="Title", surface_role="surface", bold=True, width=8, anchor="w").pack(side="left")
-        StudioEntry(row_t, textvariable=self.var_title, placeholder="DODGEBALL 88", width=300, height=30).pack(
+        StudioEntry(row_t, textvariable=self.var_title, placeholder="DODGEBALL '88", width=300, height=30).pack(
             side="right", fill="x", expand=True
         )
 
-        row_cred = mtk.Frame(c_comp, surface_role="surface")
-        row_cred.pack(fill="x", pady=(0, 5))
-        mtk.Label(row_cred, text="Credit", surface_role="surface", bold=True, width=8, anchor="w").pack(side="left")
-        StudioEntry(
-            row_cred, textvariable=self.var_credit, placeholder="BUILT WITH C64U-STUDIO", width=300, height=30
-        ).pack(side="right", fill="x", expand=True)
-
-        row_sub = mtk.Frame(c_comp, surface_role="surface")
-        row_sub.pack(fill="x", pady=(0, 6))
-        mtk.Label(row_sub, text="Prompt", surface_role="surface", bold=True, width=8, anchor="w").pack(side="left")
-        StudioEntry(
-            row_sub, textvariable=self.var_subtitle, placeholder="PRESS ANY KEY", width=300, height=30
-        ).pack(side="right", fill="x", expand=True)
-
         row_ch = mtk.Frame(c_comp, surface_role="surface")
-        row_ch.pack(fill="x", pady=(0, 5))
+        row_ch.pack(fill="x", pady=(0, 6))
         mtk.Label(row_ch, text="Chrome", surface_role="surface", muted=True).pack(side="left", padx=(0, 4))
         StudioCombobox(
             row_ch, values=list(CHROME_STYLES), textvariable=self.var_chrome, width=170, height=28
@@ -606,9 +615,65 @@ class LoadScreenStudioWindow:
             row_ch, values=list(TITLE_POSITIONS), textvariable=self.var_title_pos, width=90, height=28
         ).pack(side="right")
 
-        row_fr = mtk.Frame(c_comp, surface_role="surface")
-        row_fr.pack(fill="x")
-        StudioCheckbox(row_fr, text="Arcade Frame", variable=self.var_frame, bootstyle="primary").pack(side="left")
+        # Main Game Title Effects (Drop Shadow, 3D Extrusion, Arcade Frame)
+        row_fx = mtk.Frame(c_comp, surface_role="surface")
+        row_fx.pack(fill="x", pady=(0, 6))
+        self.chk_title_shadow = StudioCheckbox(
+            row_fx, text="Title Shadow", variable=self.var_title_shadow, bootstyle="primary"
+        )
+        self.chk_title_shadow.pack(side="left", padx=(0, 10))
+        self.chk_title_3d = StudioCheckbox(
+            row_fx, text="3D Title", variable=self.var_title_3d, bootstyle="primary"
+        )
+        self.chk_title_3d.pack(side="left", padx=(0, 10))
+        StudioCheckbox(row_fx, text="Frame", variable=self.var_frame, bootstyle="primary").pack(side="left")
+
+        # Top Showcase Header Bar Checkboxes
+        mtk.Label(c_comp, text="Top Header Bar Badges", surface_role="surface", muted=True).pack(
+            anchor="w", pady=(2, 3)
+        )
+        row_hdr1 = mtk.Frame(c_comp, surface_role="surface")
+        row_hdr1.pack(fill="x", pady=(0, 4))
+        self.chk_made_on = StudioCheckbox(
+            row_hdr1, text="Made On C64U Studio", variable=self.var_made_on, bootstyle="primary"
+        )
+        self.chk_made_on.pack(side="left", padx=(0, 10))
+        self.chk_header_c64_logo = StudioCheckbox(
+            row_hdr1, text="Commodore Logo", variable=self.var_header_c64_logo, bootstyle="primary"
+        )
+        self.chk_header_c64_logo.pack(side="left")
+
+        row_hdr2 = mtk.Frame(c_comp, surface_role="surface")
+        row_hdr2.pack(fill="x", pady=(0, 6))
+        self.chk_made_for_u = StudioCheckbox(
+            row_hdr2,
+            text="Made For U + C64 Color Bar",
+            variable=self.var_made_for_u,
+            bootstyle="primary",
+        )
+        self.chk_made_for_u.pack(side="left")
+
+        # Bottom Prompt Bar Checkbox + Editable Prompt Text
+        row_p_chk = mtk.Frame(c_comp, surface_role="surface")
+        row_p_chk.pack(fill="x", pady=(0, 4))
+        self.chk_bottom_prompt = StudioCheckbox(
+            row_p_chk,
+            text="Bottom Prompt Text",
+            variable=self.var_bottom_prompt,
+            bootstyle="primary",
+        )
+        self.chk_bottom_prompt.pack(side="left")
+
+        row_sub = mtk.Frame(c_comp, surface_role="surface")
+        row_sub.pack(fill="x", pady=(0, 4))
+        mtk.Label(row_sub, text="Prompt", surface_role="surface", bold=True, width=8, anchor="w").pack(side="left")
+        StudioEntry(
+            row_sub,
+            textvariable=self.var_subtitle,
+            placeholder="PRESS ANY KEY OR FIRE TO START",
+            width=300,
+            height=30,
+        ).pack(side="right", fill="x", expand=True)
 
         # Card 3: C64 Hardware Bitmap Conversion & Quantizer
         c_c64 = _card("3. C64 Bitmap Format & Clash Cleanup")
@@ -1463,6 +1528,12 @@ class LoadScreenStudioWindow:
             commodore_logo="Off",
             commodore_label="",
             arcade_frame=bool(self.var_frame.get()),
+            show_made_on_badge=bool(self.var_made_on.get()),
+            show_header_c64_logo=bool(self.var_header_c64_logo.get()),
+            show_made_for_u_badge=bool(self.var_made_for_u.get()),
+            show_bottom_prompt=bool(self.var_bottom_prompt.get()),
+            title_shadow=bool(self.var_title_shadow.get()),
+            title_3d=bool(self.var_title_3d.get()),
         )
 
     def _schedule_recompute(self, delay_ms: int = 80) -> None:
@@ -1736,6 +1807,32 @@ class LoadScreenStudioWindow:
                 self.win.after(0, _finish)
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def action_create_new_screen(self) -> Optional[LoadScreenResult]:
+        """Reset Load Screen Studio to a 100% blank C64 canvas ready for pixel drawing or fresh overlays."""
+        self._source_image = Image.new("RGB", (640, 400), (0, 0, 0))
+        self._source_path = None
+        self._imported_screen_path = None
+        self._suppress_recompute = True
+        try:
+            self.var_title.set("")
+            self.var_credit.set("")
+            self.var_made_on.set(False)
+            self.var_header_c64_logo.set(False)
+            self.var_made_for_u.set(False)
+            self.var_bottom_prompt.set(False)
+            self.var_frame.set(False)
+            self.var_bg.set("0: Black")
+            self.var_border.set("0: Black")
+        finally:
+            self._suppress_recompute = False
+        self.zoom_reset()
+        self.set_tool("pen")
+        res = self.recompute_now()
+        self.var_status.set(
+            "✓ Created a new blank C64 screen — paint pixel-by-pixel or toggle header badges, title & prompt checkboxes!"
+        )
+        return res
 
     def action_import_image(self) -> None:
         chosen = filedialog.askopenfilename(

@@ -948,9 +948,43 @@ class LoadScreenConfig:
     subtitle_text: str = ""
     chrome_style: str = "Classic 80s Chrome"
     title_position: str = "Top"  # "Top", "Bottom", "Center"
-    commodore_logo: str = "Off"  # Disabled by default in Load Screen Studio; kept for API compatibility
+    commodore_logo: str = "Off"  # Legacy corner badge placement; kept for API compatibility
     commodore_label: str = ""
     arcade_frame: bool = False
+    # Showcase Header Bar (rows 0..3): MADE ON C64U STUDIO | Commodore C= Logo | MADE FOR U + C64 Color Bar
+    show_made_on_badge: bool = False
+    made_on_top_text: str = "MADE ON"
+    made_on_bottom_text: str = "C64U STUDIO"
+    show_header_c64_logo: bool = False
+    show_made_for_u_badge: bool = False
+    made_for_u_text: str = "MADE FOR U"
+    # Bottom Prompt Bar toggle & Main Game Title 3D Extrusion / Drop Shadow
+    show_bottom_prompt: bool = True
+    title_shadow: bool = True
+    title_3d: bool = False
+
+
+def has_studio_header_bar(config: LoadScreenConfig) -> bool:
+    """Return True when any of the 3 top showcase header badges are enabled."""
+    return bool(
+        config.show_made_on_badge
+        or config.show_header_c64_logo
+        or config.show_made_for_u_badge
+    )
+
+
+def _effective_subtitle(config: LoadScreenConfig) -> str:
+    """Return uppercase bottom prompt text when `show_bottom_prompt` is enabled, else empty."""
+    if not config.show_bottom_prompt:
+        return ""
+    return (config.subtitle_text or "").strip().upper()
+
+
+def _effective_credit(config: LoadScreenConfig) -> str:
+    """Return uppercase bottom credit line (suppressed when the top-left MADE ON badge is already active)."""
+    if config.show_made_on_badge:
+        return ""
+    return (config.credit_text or "").strip().upper()
 
 
 @dataclass
@@ -1090,6 +1124,7 @@ def _draw_bitmap_text_on_rgb(
     font_map: Dict[str, Tuple[str, ...]] = _FONT_5X7,
     scale_x: int = 1,
     scale_y: int = 1,
+    gap: int = 1,
     shadow_rgb: Optional[Tuple[int, int, int]] = None,
 ) -> Tuple[int, int, int, int]:
     """Draw pixel-exact, zero-blur bitmap text centered at `cx`, top at `y0`."""
@@ -1099,8 +1134,8 @@ def _draw_bitmap_text_on_rgb(
     sample = next(iter(font_map.values()))
     gw = len(sample[0])
     gh = len(sample)
-    pitch = (gw + 1) * scale_x
-    total_w = len(clean) * pitch - scale_x
+    pitch = (gw + gap) * scale_x
+    total_w = len(clean) * pitch - gap * scale_x
     x0 = max(0, cx - total_w // 2)
     w, h = img.size
     px = img.load()
@@ -1138,6 +1173,7 @@ def _draw_bitmap_text_on_indices(
     fg_idx: int,
     *,
     font_map: Dict[str, Tuple[str, ...]],
+    gap: int = 1,
     shadow_idx: Optional[int] = None,
 ) -> Tuple[int, int, int, int]:
     """Draw pixel-exact bitmap text directly onto a C64 palette index grid (160x200 or 320x200)."""
@@ -1149,8 +1185,8 @@ def _draw_bitmap_text_on_indices(
     sample = next(iter(font_map.values()))
     gw = len(sample[0])
     gh = len(sample)
-    pitch = gw + 1
-    total_w = len(clean) * pitch - 1
+    pitch = gw + gap
+    total_w = len(clean) * pitch - gap
     x0 = max(1, min(w - total_w - 1, cx - total_w // 2))
 
     def _stamp(ox: int, oy: int, col_i: int) -> None:
@@ -1631,29 +1667,195 @@ def _render_chrome_title_mask(
 
 
 def _title_zone_320(config: LoadScreenConfig) -> Tuple[int, int, int, int]:
-    """Return `(x_min, x_max, y_top, y_bot)` in 320x200 coordinates, never overlapping optional corner badges."""
+    """Return `(x_min, x_max, y_top, y_bot)` in 320x200 coordinates, never overlapping optional badges."""
     logo_box = _commodore_logo_cell_box(config.commodore_logo)
     x_min, x_max = 8, 312
+    has_hdr = has_studio_header_bar(config)
+    has_credit = bool(_effective_credit(config))
+    has_sub = bool(_effective_subtitle(config))
+
     if config.title_position == "Bottom":
-        # Rows 17..21 (leaves room for credit + subtitle rows 22..24!)
-        has_credit = bool((config.credit_text or "").strip())
-        has_sub = bool((config.subtitle_text or "").strip())
-        y_top, y_bot = (138, 172) if (has_credit and has_sub) else (146, 180)
+        if has_hdr:
+            y_top, y_bot = (146, 176) if has_sub else (158, 188)
+        else:
+            y_top, y_bot = (138, 172) if (has_credit and has_sub) else (146, 180)
         if logo_box and logo_box[1] >= 16:
             if logo_box[0] < 20:
                 x_min = (logo_box[0] + logo_box[2] + 1) * 8
             else:
                 x_max = (logo_box[0] - 1) * 8
     elif config.title_position == "Center":
-        y_top, y_bot = 76, 114  # Rows 9..14
+        y_top, y_bot = (82, 114) if has_hdr else (76, 114)
     else:  # Top
-        y_top, y_bot = 4, 38  # Rows 0..4 (exact 5 cell rows!)
-        if logo_box and logo_box[1] == 0:
-            if logo_box[0] < 20:
-                x_min = (logo_box[0] + logo_box[2] + 1) * 8
-            else:
-                x_max = (logo_box[0] - 1) * 8
+        if has_hdr:
+            # Rows 4..7 (y=32..62 -> exact 30px letters at sy=3, plus 3D/shadow & row-8 showcase divider!)
+            y_top, y_bot = 32, 62
+        else:
+            y_top, y_bot = 4, 38  # Rows 0..4 (exact 5 cell rows!)
+            if logo_box and logo_box[1] == 0:
+                if logo_box[0] < 20:
+                    x_min = (logo_box[0] + logo_box[2] + 1) * 8
+                else:
+                    x_max = (logo_box[0] - 1) * 8
     return (x_min, x_max, y_top, y_bot)
+
+
+def _showcase_divider_color_for_cell(cx: int, *, footer: bool = False) -> int:
+    """Return strictly cell-aligned C64 color index for the sleek showcase divider bar."""
+    if footer:
+        # Footer divider: Light Blue (14) -> Cyan (3) -> White (1) -> Cyan (3) -> Light Blue (14)
+        if cx < 10 or cx >= 30:
+            return 14
+        if cx < 15 or cx >= 25:
+            return 3
+        return 1
+    # Title divider: Dark Gray (11) -> Orange (8) -> White (1) -> Orange (8) -> Dark Gray (11)
+    if cx < 10 or cx >= 30:
+        return 11
+    if cx < 15 or cx >= 25:
+        return 8
+    return 1
+
+
+def _stamp_c64_header_bar(
+    rows: List[List[int]],
+    config: LoadScreenConfig,
+    *,
+    is_hires: bool,
+    bg_idx: int = 0,
+) -> Set[int]:
+    """Stamp the top showcase header bar (Rows 0..3, y=0..31) with 0 hardware clashes.
+
+    Independently controlled via checkboxes:
+      - `show_made_on_badge`: Left wing (`MADE ON` white + `C64U STUDIO` cyan + top/bottom rules)
+      - `show_header_c64_logo`: Center exact geometric Commodore C= logo (Light Blue C + Red/Lt-Blue pennants)
+      - `show_made_for_u_badge`: Right wing (`MADE FOR U` yellow + 5-color C64 rainbow stripe bar + rules)
+    """
+    if not has_studio_header_bar(config):
+        return set()
+
+    h = len(rows)
+    w = len(rows[0]) if h else 0
+    if h < 32 or w == 0:
+        return set()
+
+    cell_w = 8 if is_hires else 4
+    # Solid jet-black header backdrop across Rows 0..3 (y=0..31)
+    for y in range(32):
+        r_y = rows[y]
+        for x in range(w):
+            r_y[x] = 0
+
+    def _pick_header_font(txt: str, max_px: int) -> Tuple[Dict[str, Tuple[str, ...]], int, int]:
+        n = max(1, len(txt))
+        if is_hires:
+            if n * 7 - 2 <= max_px:
+                return (_FONT_5X7, 7, 2)
+            if n * 6 - 1 <= max_px:
+                return (_FONT_5X7, 7, 1)
+            if n * 5 - 1 <= max_px:
+                return (_FONT_4X6, 6, 1)
+            return (_FONT_3X5, 5, 1)
+        if n * 5 - 1 <= max_px:
+            return (_FONT_4X6, 6, 1)
+        return (_FONT_3X5, 5, 1)
+
+    # 1. Top-Left Wing: "MADE ON" (white) / "C64U STUDIO" (cyan) with Cyan top & Light-Blue bottom rules
+    if config.show_made_on_badge:
+        lx0 = 1 * cell_w
+        lx1 = 16 * cell_w
+        l_mid = (lx0 + lx1) // 2
+        l_max = (lx1 - lx0) - (4 if is_hires else 2)
+        for x in range(lx0, lx1):
+            rows[2][x] = 3    # Row 0: Cyan top accent rule
+            rows[28][x] = 14  # Row 3: Light Blue bottom accent rule
+        top_txt = (config.made_on_top_text or "MADE ON").strip().upper()
+        bot_txt = (config.made_on_bottom_text or "C64U STUDIO").strip().upper()
+        if top_txt:
+            fm, gh, gap = _pick_header_font(top_txt, l_max)
+            _draw_bitmap_text_on_indices(rows, top_txt, l_mid, 8 + max(0, (8 - gh) // 2), 1, font_map=fm, gap=gap)
+        if bot_txt:
+            fm, gh, gap = _pick_header_font(bot_txt, l_max)
+            _draw_bitmap_text_on_indices(rows, bot_txt, l_mid, 16 + max(0, (8 - gh) // 2), 3, font_map=fm, gap=gap)
+
+    # 2. Top-Center: Mathematically exact Commodore C= Logo (cells cx=17..22, cy=0..3)
+    if config.show_header_c64_logo:
+        cx_px0 = 17 * cell_w
+        pennant_x0 = 20 * cell_w
+        aspect_x = 1.0 if is_hires else 0.5
+        ring_cx = cx_px0 + 1.68 * cell_w
+        ring_cy = 15.5
+        r_out = 12.6
+        r_in = 5.9
+        cut_dx = 2.6
+        cut_half_y = 6.0
+
+        for y in range(2, 30):
+            dy = (y + 0.5) - ring_cy
+            r_y = rows[y]
+            cy_row = y // 8
+            for x in range(cx_px0, 23 * cell_w):
+                dx = ((x + 0.5) - ring_cx) / aspect_x
+                dist = math.hypot(dx, dy)
+                in_ring = (r_in <= dist <= r_out) and not (dx > cut_dx and abs(dy) < cut_half_y)
+                # Keep C-ring strictly left of pennant cell column on Row 1 so Hi-Res Row 1 cells stay 2-color!
+                if in_ring and not (cy_row == 1 and x >= pennant_x0):
+                    r_y[x] = 14  # Light Blue C-ring
+
+                # Top Red (2) pennant strictly inside Row 1 (y=9..14), cx=20..22
+                if 9 <= y <= 14 and x >= pennant_x0:
+                    t = (y - 9) / 5.0
+                    right_x = pennant_x0 + int(round((2.65 - 0.65 * t) * cell_w))
+                    if x < right_x:
+                        r_y[x] = 2
+
+                # Bottom Light Blue (14) pennant strictly inside Row 2 (y=17..22), cx=20..22
+                if 17 <= y <= 22 and x >= pennant_x0:
+                    t = (y - 17) / 5.0
+                    right_x = pennant_x0 + int(round((2.00 + 0.65 * t) * cell_w))
+                    if x < right_x:
+                        r_y[x] = 14
+
+    # 3. Top-Right Wing: "MADE FOR U" (yellow) + 5-color C64 stripe bar (Red, Orange, Yellow, Green, Cyan)
+    if config.show_made_for_u_badge:
+        rx0 = 24 * cell_w
+        rx1 = 39 * cell_w
+        r_mid = (rx0 + rx1) // 2
+        r_max = (rx1 - rx0) - (4 if is_hires else 2)
+        for x in range(rx0, rx1):
+            rows[2][x] = 3    # Row 0: Cyan top accent rule
+            rows[28][x] = 14  # Row 3: Light Blue bottom accent rule
+        u_txt = (config.made_for_u_text or "MADE FOR U").strip().upper()
+        if u_txt:
+            fm, gh, gap = _pick_header_font(u_txt, r_max)
+            _draw_bitmap_text_on_indices(rows, u_txt, r_mid, 8 + max(0, (8 - gh) // 2), 7, font_map=fm, gap=gap)
+        # 5 equal cell-aligned C64 color blocks (2 cells each = cx=26..35, y=17..22 -> strictly 2 colors per cell!)
+        stripe_colors = (2, 8, 7, 5, 3)  # Red, Orange, Yellow, Green, Cyan
+        for idx, col_i in enumerate(stripe_colors):
+            sx0 = (26 + idx * 2) * cell_w
+            sx1 = sx0 + 2 * cell_w
+            for y in range(17, 23):
+                r_y = rows[y]
+                for x in range(sx0, sx1):
+                    r_y[x] = col_i
+
+    _ = bg_idx
+    return set(range(0, 160))  # All 40x4 cells in rows 0..3
+
+
+def _draw_rgb_header_bar(img: Image.Image, config: LoadScreenConfig) -> None:
+    """Draw the matching 320x200 RGB top showcase header bar for the pre-quantization composite view."""
+    if not has_studio_header_bar(config):
+        return
+    # Reuse the exact C64 pixel-index renderer and blit directly in exact C64 palette RGB!
+    tmp_rows = [[0] * 320 for _ in range(32)]
+    _stamp_c64_header_bar(tmp_rows, config, is_hires=True, bg_idx=0)
+    px = img.load()
+    pal = C64_PALETTE_RGB
+    for y in range(32):
+        r_y = tmp_rows[y]
+        for x in range(320):
+            px[x, y] = pal[r_y[x]]
 
 
 def _stamp_c64_chrome_title(
@@ -1665,9 +1867,8 @@ def _stamp_c64_chrome_title(
 ) -> Set[int]:
     """Stamp a razor-sharp, 100% hardware-legal 1980s metallic chrome title onto C64 pixel rows.
 
-    Uses `_TITLE_FONT_8X10` with row-harmonized C64 chrome palettes, 1px outline, 3D drop shadow,
-    top metallic bevel highlights, horizon split, and a strict per-cell legalizer so ZERO title
-    pixels are ever clobbered during Koala/Hi-Res packing!
+    Honors `config.title_3d` (chunky 3D bevel extrusion) and `config.title_shadow` (offset drop shadow),
+    plus the sleek showcase horizontal divider beneath the top title when the studio header bar is active.
     """
     title = (config.title_text or "").strip().upper()
     if not title or config.chrome_style == "Off":
@@ -1679,6 +1880,9 @@ def _stamp_c64_chrome_title(
     x_min_320, x_max_320, y_top, y_bot = _title_zone_320(config)
     x_min = x_min_320 if is_hires else (x_min_320 // 2)
     x_max = x_max_320 if is_hires else (x_max_320 // 2)
+    has_showcase_band = has_studio_header_bar(config) and config.title_position == "Top"
+    use_3d = bool(config.title_3d)
+    use_shadow = bool(config.title_shadow)
 
     mask, bbox = _render_chrome_title_mask(
         title,
@@ -1698,44 +1902,89 @@ def _stamp_c64_chrome_title(
     row_base = by0 // 8
     horizon_y = by0 + int(span_h * 0.50)
 
-    # Track pixels belonging to the title (foreground + outline + shadow) so cell legalizer preserves 100% of them
+    # Clear solid jet-black title band (Rows 4..8, y=32..71) when top showcase header is active
+    if has_showcase_band:
+        for y in range(32, min(h, 72)):
+            r_y = rows[y]
+            for x in range(w):
+                r_y[x] = 0
+
+    # Track pixels belonging to the title (foreground + outline + 3D + shadow) so cell legalizer preserves them
     owned = bytearray(w * h)
 
     if is_hires:
         # Strict 2-color per 8x8 cell Hi-Res/Mixed title:
-        # Determine clean dark cell background for each touched 8x8 cell so every cell stays 100% clash-free!
+        # When showcase band is active, clamp 3D/shadow to y < 64 so Row 8 (y=64..71) holds the crisp multi-color divider!
+        eff_y_limit = 64 if has_showcase_band else h
+        ext_pad = (5 if (use_3d and use_shadow) else (3 if (use_3d or use_shadow) else 1))
         cy_min = max(0, (by0 - 1) // 8)
-        cy_max = min(24, (by1 + 2) // 8)
+        cy_max = min(24, (min(eff_y_limit - 1, by1 + ext_pad)) // 8)
         cx_min = max(0, (bx0 - 2) // 8)
-        cx_max = min(39, (bx1 + 3) // 8)
+        cx_max = min(39, (bx1 + ext_pad + 1) // 8)
 
-        # Compute dominant dark sky color across title zone (if sky is dark, blend seamlessly; else crisp Black 0)
-        dark_counts: Dict[int, int] = {}
-        tot_bg_px = 0
-        for y in range(cy_min * 8, (cy_max + 1) * 8):
-            r_y = rows[y]
-            for x in range(cx_min * 8, (cx_max + 1) * 8):
-                if mpx[x, y] == 0:
-                    tot_bg_px += 1
-                    c = r_y[x]
-                    if c in (0, 6, 4, 2, 9, 11):
-                        dark_counts[c] = dark_counts.get(c, 0) + 1
-        dark_tot = sum(dark_counts.values())
-        if tot_bg_px > 0 and (dark_tot / tot_bg_px) >= 0.72 and dark_counts:
-            clean_bg = max(dark_counts, key=lambda c: dark_counts[c])
-        else:
+        if has_showcase_band:
             clean_bg = 0
+        else:
+            dark_counts: Dict[int, int] = {}
+            tot_bg_px = 0
+            for y in range(cy_min * 8, (cy_max + 1) * 8):
+                r_y = rows[y]
+                for x in range(cx_min * 8, (cx_max + 1) * 8):
+                    if mpx[x, y] == 0:
+                        tot_bg_px += 1
+                        c = r_y[x]
+                        if c in (0, 6, 4, 2, 9, 11):
+                            dark_counts[c] = dark_counts.get(c, 0) + 1
+            dark_tot = sum(dark_counts.values())
+            if tot_bg_px > 0 and (dark_tot / tot_bg_px) >= 0.72 and dark_counts:
+                clean_bg = max(dark_counts, key=lambda c: dark_counts[c])
+            else:
+                clean_bg = 0
 
-        # Clear every 8x8 cell touched by the title to clean_bg so there is ZERO 3rd-color clash!
+        # Precompute 3D extrusion & drop-shadow masks inside eff_y_limit
+        ext_mask = bytearray(w * h)
+        shd_mask = bytearray(w * h)
+        if use_3d:
+            for y in range(max(0, by0), min(eff_y_limit, by1 + 4)):
+                row_off = y * w
+                for x in range(max(0, bx0), min(w, bx1 + 4)):
+                    if mpx[x, y] > 0:
+                        continue
+                    # 1px dark bevel groove at (+1, +1) separates solid face from 3D extruded wall
+                    if x >= 1 and y >= 1 and mpx[x - 1, y - 1] > 0:
+                        continue
+                    for d in (2, 3):
+                        if x >= d and y >= d and mpx[x - d, y - d] > 0:
+                            if ((x + y) & 1) == 0:
+                                ext_mask[row_off + x] = 1
+                            break
+        if use_shadow:
+            s_offsets = ((4, 4), (5, 5)) if use_3d else ((2, 3), (3, 4))
+            for y in range(max(0, by0), min(eff_y_limit, by1 + 6)):
+                row_off = y * w
+                for x in range(max(0, bx0), min(w, bx1 + 6)):
+                    if mpx[x, y] > 0 or ext_mask[row_off + x]:
+                        continue
+                    # Keep 1px gap from letter face so shadow reads unmistakably as a floating drop shadow
+                    if not use_3d and x >= 1 and y >= 1 and mpx[x - 1, y - 1] > 0:
+                        continue
+                    for ox, oy in s_offsets:
+                        if x >= ox and y >= oy and mpx[x - ox, y - oy] > 0:
+                            if (x & 1) == 0 and (y & 1) == 0:
+                                shd_mask[row_off + x] = 1
+                            break
+
+        # Clear every 8x8 cell touched by title / 3D / shadow to clean_bg so ZERO 3rd-color clash occurs!
         touched_cells: Set[int] = set()
         for cy in range(cy_min, cy_max + 1):
             y0_c = cy * 8
             for cx in range(cx_min, cx_max + 1):
                 x0_c = cx * 8
                 has_fg = False
-                for y in range(y0_c, y0_c + 8):
+                for y in range(y0_c, min(eff_y_limit, y0_c + 8)):
+                    row_off = y * w
                     for x in range(x0_c, x0_c + 8):
-                        if mpx[x, y] > 0:
+                        if mpx[x, y] > 0 or ext_mask[row_off + x] or shd_mask[row_off + x]:
                             has_fg = True
                             break
                     if has_fg:
@@ -1747,50 +1996,101 @@ def _stamp_c64_chrome_title(
                         for x in range(x0_c, x0_c + 8):
                             r_y[x] = clean_bg
 
-        # Stamp razor-sharp row-banded chrome foreground with crisp carved metallic horizon reflection!
-        for y in range(max(0, by0), min(h, by1)):
+        # Stamp 3D extrusion, drop shadow, and solid chrome face using the cell row's single legal fg_col!
+        for y in range(max(0, by0), min(eff_y_limit, by1 + ext_pad + 1)):
             r_y = rows[y]
+            row_off = y * w
             rel_row = max(0, min(4, (y // 8) - row_base))
             fg_col = _chrome_hires_row_color(rel_row, config.chrome_style)
             is_horizon_cut = (y == horizon_y)
-            for x in range(max(0, bx0), min(w, bx1)):
+            for x in range(max(0, bx0), min(w, bx1 + ext_pad + 1)):
                 if mpx[x, y] > 0:
-                    if is_horizon_cut:
-                        # Subtle carved metallic horizon line across interior letter strokes (preserves outer edges!)
-                        if 0 < x < w - 1 and mpx[x - 1, y] > 0 and mpx[x + 1, y] > 0:
-                            r_y[x] = clean_bg
-                        else:
-                            r_y[x] = fg_col
+                    if is_horizon_cut and 0 < x < w - 1 and mpx[x - 1, y] > 0 and mpx[x + 1, y] > 0:
+                        r_y[x] = clean_bg
                     else:
                         r_y[x] = fg_col
+                elif ext_mask[row_off + x] or shd_mask[row_off + x]:
+                    r_y[x] = fg_col
+
+        # Stamp sleek cell-aligned multi-color showcase divider across Row 8 (y=68)
+        if has_showcase_band:
+            for cx in range(2, 38):
+                d_col = _showcase_divider_color_for_cell(cx, footer=False)
+                for x in range(cx * 8, (cx + 1) * 8):
+                    rows[68][x] = d_col
+            for cy in range(4, 9):
+                for cx in range(40):
+                    touched_cells.add(cy * 40 + cx)
         return touched_cells
 
-    # --- KOALA MODE (160x200): 3D Drop Shadow + 1px Black Outline + Row-Harmonized Chrome + Bevels ---
-    # 1. 3D Extruded Drop Shadow (+1, +2) and crisp 1px Black outline
-    for y in range(max(0, by0 - 1), min(h, by1 + 3)):
-        r_y = rows[y]
-        row_off = y * w
-        for x in range(max(0, bx0 - 1), min(w, bx1 + 2)):
-            if mpx[x, y] > 0:
-                continue
-            is_edge = False
-            # 1px outline around letter
-            for oy in (-1, 0, 1):
-                ny = y + oy
-                if 0 <= ny < h:
-                    for ox in (-1, 0, 1):
-                        nx = x + ox
-                        if 0 <= nx < w and mpx[nx, ny] > 0:
-                            is_edge = True
-                            break
+    # --- KOALA MODE (160x200): Optional 3D Extrusion + Optional Drop Shadow + 1px Outline + Chrome ---
+    on_black_bg = has_showcase_band or (bg_idx == 0)
+    # Color choices for 3D extrusion & drop shadow (high contrast on black showcase band vs colorful sky):
+    # - 3D extrusion attached to letter: Medium Gray (12) on upper step + Dark Gray (11) on deeper step
+    # - Drop shadow offset below/right: Dark Gray (11) on black bg (so it's clearly visible!), Black (0) on colorful art
+    shadow_col = 11 if on_black_bg else 0
+    y_clamp = 67 if has_showcase_band else h
+
+    # 1a. Optional Drop Shadow (deepest layer)
+    if use_shadow:
+        shd_offsets = ((2, 3), (2, 4)) if use_3d else ((1, 2), (1, 3), (2, 3))
+        for y in range(max(0, by0), min(y_clamp, by1 + 5)):
+            r_y = rows[y]
+            row_off = y * w
+            for x in range(max(0, bx0), min(w, bx1 + 3)):
+                if mpx[x, y] > 0:
+                    continue
+                # On black bg without 3D, leave 1px gap so floating drop shadow clearly separates from letter!
+                if on_black_bg and not use_3d and x >= 1 and y >= 1 and mpx[x - 1, y - 1] > 0:
+                    continue
+                hit_shd = False
+                for ox, oy in shd_offsets:
+                    if x >= ox and y >= oy and mpx[x - ox, y - oy] > 0:
+                        hit_shd = True
+                        break
+                if hit_shd:
+                    r_y[x] = shadow_col
+                    owned[row_off + x] = 1
+
+    # 1b. Optional 3D Extruded Bevel Depth (solid chunky bevel directly behind/under letters)
+    if use_3d:
+        for y in range(max(0, by0), min(y_clamp, by1 + 3)):
+            r_y = rows[y]
+            row_off = y * w
+            for x in range(max(0, bx0), min(w, bx1 + 3)):
+                if mpx[x, y] > 0:
+                    continue
+                if x >= 1 and y >= 1 and mpx[x - 1, y - 1] > 0:
+                    r_y[x] = 12  # Medium Gray upper 3D bevel wall
+                    owned[row_off + x] = 1
+                elif (x >= 1 and y >= 2 and mpx[x - 1, y - 2] > 0) or (
+                    x >= 2 and y >= 2 and mpx[x - 2, y - 2] > 0
+                ):
+                    r_y[x] = 11  # Dark Gray deeper 3D extrusion base
+                    owned[row_off + x] = 1
+
+    # 1c. Crisp 1px Black outline around letter face (only where not already covered by 3D bevel)
+    if not on_black_bg or (not use_3d and not use_shadow):
+        for y in range(max(0, by0 - 1), min(y_clamp, by1 + 2)):
+            r_y = rows[y]
+            row_off = y * w
+            for x in range(max(0, bx0 - 1), min(w, bx1 + 2)):
+                if mpx[x, y] > 0 or owned[row_off + x]:
+                    continue
+                is_edge = False
+                for oy in (-1, 0, 1):
+                    ny = y + oy
+                    if 0 <= ny < h:
+                        for ox in (-1, 0, 1):
+                            nx = x + ox
+                            if 0 <= nx < w and mpx[nx, ny] > 0:
+                                is_edge = True
+                                break
+                    if is_edge:
+                        break
                 if is_edge:
-                    break
-            # +1,+2 extruded 3D drop shadow
-            if not is_edge and y >= 2 and x >= 1 and mpx[x - 1, y - 2] > 0:
-                is_edge = True
-            if is_edge:
-                r_y[x] = 0
-                owned[row_off + x] = 1
+                    r_y[x] = 0
+                    owned[row_off + x] = 1
 
     # 2. Fill letters with strictly row-harmonized C64 chrome bands + top bevel highlight + horizon split
     for y in range(max(0, by0), min(h, by1)):
@@ -1800,14 +2100,12 @@ def _stamp_c64_chrome_title(
         rel_row = max(0, min(4, cy - row_base))
         y_in_cell = y & 7
         top_c, mid_c, bot_c = _chrome_koala_row_colors(rel_row, config.chrome_style)
-        # Pick crisp metallic sub-band inside the 8px cell row (uses ONLY top_c / mid_c / bot_c!)
         if y_in_cell <= 1:
             band_c = top_c
         elif y_in_cell <= 4:
             band_c = mid_c
         else:
             band_c = bot_c
-        # Special crisp 2px horizon stripe in middle row (rel_row == 2)
         if rel_row == 2 and mid_c == 0:
             if y_in_cell <= 2:
                 band_c = top_c
@@ -1818,7 +2116,6 @@ def _stamp_c64_chrome_title(
 
         for x in range(max(0, bx0), min(w, bx1)):
             if mpx[x, y] > 0:
-                # Top-edge 1px metallic bevel highlight using the row's brightest legal color!
                 if y > 0 and mpx[x, y - 1] == 0:
                     r_y[x] = top_c
                 else:
@@ -1844,22 +2141,31 @@ def _stamp_c64_chrome_title(
                     owned[(glint_y + 1) * w + gx] = 1
                 break
 
+    # 3b. Sleek cell-aligned multi-color showcase divider below the Top title (Row 8, y=69)
+    if has_showcase_band and h >= 72:
+        for cx in range(2, 38):
+            d_col = _showcase_divider_color_for_cell(cx, footer=False)
+            for x in range(cx * cell_w, (cx + 1) * cell_w):
+                rows[69][x] = d_col
+                owned[69 * w + x] = 1
+
     # 4. STRICT KOALA CELL LEGALIZER: Ensure every 4x8 cell touched by the title has <= 3 non-BG colors
-    #    with 100% priority given to title/outline/shadow pixels so `_pack_koala_cell` NEVER drops title detail!
+    #    with 100% priority given to letter face -> 3D -> shadow -> background!
     dist2 = _PALETTE_LAB_DIST2
     covered: Set[int] = set()
-    cy_min = max(0, (by0 - 1) // 8)
-    cy_max = min(24, (by1 + 2) // 8)
-    cx_min = max(0, (bx0 - 1) // cell_w)
-    cx_max = min(39, (bx1 + 2) // cell_w)
+    cy_min = 4 if has_showcase_band else max(0, (by0 - 1) // 8)
+    cy_max = 8 if has_showcase_band else min(24, (by1 + 4) // 8)
+    cx_min = 0 if has_showcase_band else max(0, (bx0 - 1) // cell_w)
+    cx_max = 39 if has_showcase_band else min(39, (bx1 + 3) // cell_w)
 
     for cy in range(cy_min, cy_max + 1):
         y0_c = cy * 8
         for cx in range(cx_min, cx_max + 1):
             x0_c = cx * cell_w
-            title_non_bg: Set[int] = set()
+            face_non_bg: Dict[int, int] = {}
+            extra_non_bg: Dict[int, int] = {}
             bg_non_bg: Dict[int, int] = {}
-            has_owned = False
+            has_owned = has_showcase_band
             for y in range(y0_c, y0_c + 8):
                 r_y = rows[y]
                 row_off = y * w
@@ -1868,35 +2174,36 @@ def _stamp_c64_chrome_title(
                     if owned[row_off + x]:
                         has_owned = True
                         if c != bg_idx:
-                            title_non_bg.add(c)
+                            if mpx[x, y] > 0:
+                                face_non_bg[c] = face_non_bg.get(c, 0) + 1
+                            else:
+                                extra_non_bg[c] = extra_non_bg.get(c, 0) + 1
                     else:
                         if c != bg_idx:
                             bg_non_bg[c] = bg_non_bg.get(c, 0) + 1
             if not has_owned:
                 continue
             covered.add(cy * 40 + cx)
-            all_non_bg = title_non_bg | set(bg_non_bg.keys())
+            all_non_bg = set(face_non_bg) | set(extra_non_bg) | set(bg_non_bg)
             if len(all_non_bg) > 3:
-                # Keep ALL title colors first (<= 3 guaranteed), then fill any remaining slots with dominant bg color
-                allowed_non_bg = list(title_non_bg)[:3]
-                rem_slots = max(0, 3 - len(allowed_non_bg))
-                if rem_slots > 0 and bg_non_bg:
-                    ranked_bg = sorted(bg_non_bg, key=lambda c: (-bg_non_bg[c], c))
-                    for bc in ranked_bg:
-                        if bc not in allowed_non_bg:
-                            allowed_non_bg.append(bc)
+                # Prioritize letter face colors first, then 3D/shadow/divider colors, then background
+                allowed_non_bg: List[int] = []
+                for bucket in (face_non_bg, extra_non_bg, bg_non_bg):
+                    for col_c in sorted(bucket, key=lambda c: (-bucket[c], c)):
+                        if col_c not in allowed_non_bg:
+                            allowed_non_bg.append(col_c)
                             if len(allowed_non_bg) >= 3:
                                 break
+                    if len(allowed_non_bg) >= 3:
+                        break
                 allowed = [bg_idx] + allowed_non_bg
-                # Snap ONLY non-title background pixels in this cell so 100% of title pixels stay untouched!
                 for y in range(y0_c, y0_c + 8):
                     r_y = rows[y]
                     row_off = y * w
                     for x in range(x0_c, x0_c + cell_w):
-                        if not owned[row_off + x]:
-                            c = r_y[x]
-                            if c not in allowed:
-                                r_y[x] = min(allowed, key=lambda a: dist2[c][a])
+                        c = r_y[x]
+                        if c not in allowed:
+                            r_y[x] = min(allowed, key=lambda a: dist2[c][a])
     return covered
 
 
@@ -1920,9 +2227,13 @@ def _stamp_c64_subtitle_banner(
     is_hires: bool,
     bg_idx: int,
 ) -> Set[int]:
-    """Stamp 100% legible, cell-aligned, ZERO-CLASH credit ('BUILT WITH C64U-STUDIO') & subtitle ('PRESS ANY KEY') lines."""
-    credit = (config.credit_text or "").strip().upper()
-    sub = (config.subtitle_text or "").strip().upper()
+    """Stamp 100% legible, cell-aligned, ZERO-CLASH credit & bottom prompt lines.
+
+    When the top showcase header bar is active (or `show_bottom_prompt` is enabled), renders the sleek
+    full-width multi-color-divider + white-text footer bar (`PRESS ANY KEY OR FIRE TO START`) on rows 23..24.
+    """
+    credit = _effective_credit(config)
+    sub = _effective_subtitle(config)
     if not credit and not sub:
         return set()
 
@@ -1931,6 +2242,55 @@ def _stamp_c64_subtitle_banner(
     cell_w = 8 if is_hires else 4
     pad_px = 12 if is_hires else 6
     max_text_w = w - pad_px * 2 - cell_w * 2
+
+    # Showcase Footer Bar (Rows 23..24): exact multi-color accent divider + crisp white prompt text!
+    if has_studio_header_bar(config) and sub and not credit:
+        row_top = 23
+        y0 = row_top * 8  # 184
+        y1 = min(h, y0 + 16)  # 200
+        for y in range(y0, y1):
+            r_y = rows[y]
+            for x in range(w):
+                r_y[x] = 0
+
+        # Row 23 (y=187): Cell-aligned multi-color divider (Lt-Blue -> Cyan -> White -> Cyan -> Lt-Blue) + end caps
+        div_y = y0 + 3  # 187
+        for cx in range(1, 39):
+            d_col = _showcase_divider_color_for_cell(cx, footer=True)
+            for x in range(cx * cell_w, (cx + 1) * cell_w):
+                rows[div_y][x] = d_col
+        # Crisp 3px-tall square end-caps at left & right ends of divider
+        cap_w = 2 if is_hires else 1
+        lx_cap = 1 * cell_w
+        rx_cap = 39 * cell_w - cap_w
+        for dy_cap in (-1, 0, 1):
+            yy = div_y + dy_cap
+            if y0 <= yy < y1:
+                for dx_cap in range(cap_w):
+                    rows[yy][lx_cap + dx_cap] = 14
+                    rows[yy][rx_cap + dx_cap] = 14
+
+        # Row 24 (y=192..199): Crisp centered White (1) prompt text
+        footer_max_w = w - (12 if is_hires else 6)
+        n = max(1, len(sub))
+        if is_hires:
+            if n * 7 - 2 <= footer_max_w:
+                fmap, gh, gap = (_FONT_5X7, 7, 2)
+            elif n * 6 - 1 <= footer_max_w:
+                fmap, gh, gap = (_FONT_5X7, 7, 1)
+            elif n * 5 - 1 <= footer_max_w:
+                fmap, gh, gap = (_FONT_4X6, 6, 1)
+            else:
+                fmap, gh, gap = (_FONT_3X5, 5, 1)
+        else:
+            if n * 5 - 1 <= footer_max_w:
+                fmap, gh, gap = (_FONT_4X6, 6, 1)
+            else:
+                fmap, gh, gap = (_FONT_3X5, 5, 1)
+        text_y = y0 + 8 + max(0, (8 - gh) // 2)
+        _draw_bitmap_text_on_indices(rows, sub, w // 2, text_y, 1, font_map=fmap, gap=gap)
+
+        return set(range(row_top * 40, min(1000, (row_top + 2) * 40)))
 
     banner_bg = 0 if is_hires else bg_idx
     credit_fg = 3   # C64 Cyan ($03) — crisp technical credit badge above subtitle
@@ -1941,7 +2301,7 @@ def _stamp_c64_subtitle_banner(
 
     if credit and sub:
         # Clean 3-row cell-aligned stack: Row A = Credit ("BUILT WITH C64U-STUDIO"), Rows B..C = Subtitle ("PRESS ANY KEY")
-        row_top = 0 if config.title_position == "Bottom" else 22
+        row_top = 0 if (config.title_position == "Bottom" and not has_studio_header_bar(config)) else 22
         f_cred, gw_c, gh_c = _pick_banner_font(credit, max_text_w, is_hires=is_hires)
         f_sub, gw_s, gh_s = _pick_banner_font(sub, max_text_w, is_hires=is_hires)
         w_cred = len(credit) * (gw_c + 1) - 1
@@ -2013,12 +2373,29 @@ def _stamp_c64_subtitle_banner(
     return covered
 
 
+def _artwork_viewport_y_bounds(config: LoadScreenConfig) -> Tuple[int, int]:
+    """Return `(y0, y1)` in 200px vertical coordinates for framing source artwork cleanly."""
+    if not has_studio_header_bar(config):
+        return (0, 200)
+    has_title = bool((config.title_text or "").strip()) and config.chrome_style != "Off"
+    y0 = 72 if (has_title and config.title_position == "Top") else 32
+    y1 = 184 if _effective_subtitle(config) else 200
+    return (y0, y1)
+
+
 def _prepare_artwork_base(source: Image.Image, config: LoadScreenConfig, size: Tuple[int, int]) -> Image.Image:
-    """Center-crop source artwork to 16:10, resize cleanly, and apply brightness/contrast/saturation."""
+    """Center-crop source artwork cleanly into the active viewport and apply brightness/contrast/saturation."""
     tw, th = size
     rgb = source.convert("RGB")
     sw, sh = rgb.size
-    target_ar = 320.0 / 200.0
+    vy0, vy1 = _artwork_viewport_y_bounds(config)
+    # Scale viewport bounds proportionally if size != 200
+    py0 = int(round(vy0 * th / 200.0))
+    py1 = int(round(vy1 * th / 200.0))
+    vh = max(16, py1 - py0)
+
+    # Display aspect ratio: 320px wide by (vy1 - vy0) px tall
+    target_ar = 320.0 / max(1.0, float(vy1 - vy0))
     src_ar = sw / max(1, sh)
     if src_ar > target_ar + 0.01:
         new_w = int(sh * target_ar)
@@ -2029,14 +2406,19 @@ def _prepare_artwork_base(source: Image.Image, config: LoadScreenConfig, size: T
         y0 = (sh - new_h) // 2
         rgb = rgb.crop((0, y0, sw, y0 + new_h))
 
-    base = rgb.resize((tw, th), Image.Resampling.LANCZOS)
+    fitted = rgb.resize((tw, vh), Image.Resampling.LANCZOS)
     if abs(config.brightness - 1.0) > 0.01:
-        base = ImageEnhance.Brightness(base).enhance(config.brightness)
+        fitted = ImageEnhance.Brightness(fitted).enhance(config.brightness)
     if abs(config.contrast - 1.0) > 0.01:
-        base = ImageEnhance.Contrast(base).enhance(config.contrast)
+        fitted = ImageEnhance.Contrast(fitted).enhance(config.contrast)
     if abs(config.saturation - 1.0) > 0.01:
-        base = ImageEnhance.Color(base).enhance(config.saturation)
-    return base
+        fitted = ImageEnhance.Color(fitted).enhance(config.saturation)
+
+    if py0 == 0 and py1 == th:
+        return fitted
+    canvas = Image.new("RGB", (tw, th), (0, 0, 0))
+    canvas.paste(fitted, (0, py0))
+    return canvas
 
 
 def _chrome_gradient_color(t: float, style: str) -> Tuple[int, int, int]:
@@ -2094,7 +2476,7 @@ def _chrome_gradient_color(t: float, style: str) -> Tuple[int, int, int]:
 
 
 def composite_load_screen(source: Image.Image, config: LoadScreenConfig) -> Image.Image:
-    """Composite source artwork + non-overlapping 1980s chrome title + crisp subtitle + exact Commodore logo (320x200 RGB)."""
+    """Composite source artwork + showcase header badges + 3D/shadowed 1980s chrome title + crisp footer (320x200 RGB)."""
     base = _prepare_artwork_base(source, config, (320, 200))
     canvas = base.convert("RGBA")
 
@@ -2103,19 +2485,62 @@ def composite_load_screen(source: Image.Image, config: LoadScreenConfig) -> Imag
         fdraw.rectangle([1, 1, 318, 198], outline=(112, 164, 178, 235), width=2)
         fdraw.rectangle([4, 4, 315, 195], outline=(245, 230, 120, 200), width=1)
 
-    # 1. Non-overlapping gleaming 1980s chrome title
+    has_hdr = has_studio_header_bar(config)
+    has_showcase_title_band = has_hdr and config.title_position == "Top"
+
+    # 1. Non-overlapping gleaming 1980s chrome title (with optional 3D extrusion & drop shadow)
     title = (config.title_text or "").strip().upper()
     if title and config.chrome_style != "Off":
+        if has_showcase_title_band:
+            tdraw = ImageDraw.Draw(canvas)
+            tdraw.rectangle([0, 32, 319, 71], fill=(0, 0, 0, 255))
         x_min, x_max, y_top, y_bot = _title_zone_320(config)
         mask, bbox = _render_chrome_title_mask(
             title, x_min, x_max, y_top, y_bot, target_w=320, target_h=200, tracking_px=3
         )
         bx0, by0, bx1, by1 = bbox
         span_h = max(1, by1 - by0)
+        mpx = mask.load()
+        y_cap = 67 if has_showcase_title_band else 200
+
+        # 1a. Optional Drop Shadow
+        if config.title_shadow:
+            shd_layer = Image.new("RGBA", (320, 200), (0, 0, 0, 0))
+            spx = shd_layer.load()
+            shd_rgba = (68, 68, 68, 235) if has_showcase_title_band else (0, 0, 0, 220)
+            s_offsets = ((4, 4), (5, 5)) if config.title_3d else ((2, 3), (3, 4))
+            for y in range(max(0, by0), min(y_cap, by1 + 6)):
+                for x in range(max(0, bx0), min(320, bx1 + 6)):
+                    if mpx[x, y] > 0:
+                        continue
+                    for ox, oy in s_offsets:
+                        if x >= ox and y >= oy and mpx[x - ox, y - oy] > 0:
+                            spx[x, y] = shd_rgba
+                            break
+            canvas.alpha_composite(shd_layer)
+
+        # 1b. Optional 3D Extruded Bevel Depth
+        if config.title_3d:
+            ext_layer = Image.new("RGBA", (320, 200), (0, 0, 0, 0))
+            epx = ext_layer.load()
+            for y in range(max(0, by0), min(y_cap, by1 + 4)):
+                for x in range(max(0, bx0), min(320, bx1 + 4)):
+                    if mpx[x, y] > 0:
+                        continue
+                    if (x >= 1 and y >= 1 and mpx[x - 1, y - 1] > 0) or (
+                        x >= 2 and y >= 1 and mpx[x - 2, y - 1] > 0
+                    ):
+                        epx[x, y] = (108, 108, 108, 255)
+                    elif (x >= 2 and y >= 2 and mpx[x - 2, y - 2] > 0) or (
+                        x >= 3 and y >= 3 and mpx[x - 3, y - 3] > 0
+                    ):
+                        epx[x, y] = (68, 68, 68, 255)
+            canvas.alpha_composite(ext_layer)
+
+        # 1c. Crisp 1px dark outline around letter face
         outline = Image.new("RGBA", (320, 200), (0, 0, 0, 0))
         opx = outline.load()
-        mpx = mask.load()
-        for y in range(max(0, by0 - 1), min(200, by1 + 2)):
+        for y in range(max(0, by0 - 1), min(y_cap, by1 + 2)):
             for x in range(max(0, bx0 - 1), min(320, bx1 + 2)):
                 if mpx[x, y] > 0:
                     continue
@@ -2138,15 +2563,35 @@ def composite_load_screen(source: Image.Image, config: LoadScreenConfig) -> Imag
             gdraw.line([(bx0, y), (bx1, y)], fill=(*col, 255))
         canvas.paste(grad, (0, 0), mask)
 
+        if has_showcase_title_band:
+            ddraw = ImageDraw.Draw(canvas)
+            for cx in range(2, 38):
+                c_rgb = C64_PALETTE_RGB[_showcase_divider_color_for_cell(cx, footer=False)]
+                ddraw.line([(cx * 8, 69), ((cx + 1) * 8 - 1, 69)], fill=(*c_rgb, 255))
+
     out_rgb = canvas.convert("RGB")
 
-    # 2. Crisp cell-aligned credit ('BUILT WITH C64U-STUDIO') + subtitle ('PRESS ANY KEY') banner
-    credit = (config.credit_text or "").strip().upper()
-    sub = (config.subtitle_text or "").strip().upper()
-    if credit or sub:
+    # 1d. Top Showcase Header Bar (MADE ON / C64U STUDIO | Commodore Logo | MADE FOR U + Color Bar)
+    if has_hdr:
+        _draw_rgb_header_bar(out_rgb, config)
+
+    # 2. Crisp cell-aligned credit & bottom prompt banner
+    credit = _effective_credit(config)
+    sub = _effective_subtitle(config)
+    if has_hdr and sub and not credit:
+        # Reuse the exact C64 pixel-index footer bar in crisp C64 palette RGB!
+        tmp_f = [[0] * 320 for _ in range(200)]
+        _stamp_c64_subtitle_banner(tmp_f, config, is_hires=True, bg_idx=0)
+        px_out = out_rgb.load()
+        pal = C64_PALETTE_RGB
+        for y in range(184, 200):
+            r_y = tmp_f[y]
+            for x in range(320):
+                px_out[x, y] = pal[r_y[x]]
+    elif credit or sub:
         sdraw = ImageDraw.Draw(out_rgb)
         if credit and sub:
-            row_top = 0 if config.title_position == "Bottom" else 22
+            row_top = 0 if (config.title_position == "Bottom" and not has_hdr) else 22
             y0, y1 = row_top * 8, row_top * 8 + 24
             f_cred, gw_c, gh_c = _pick_banner_font(credit, 280, is_hires=True)
             f_sub, gw_s, gh_s = _pick_banner_font(sub, 280, is_hires=True)
@@ -2167,7 +2612,7 @@ def composite_load_screen(source: Image.Image, config: LoadScreenConfig) -> Imag
         else:
             line_txt = sub or credit
             line_rgb = (255, 245, 165) if sub else (112, 164, 178)
-            row_top = 0 if config.title_position == "Bottom" else 23
+            row_top = 0 if (config.title_position == "Bottom" and not has_hdr) else 23
             y0, y1 = row_top * 8, row_top * 8 + 16
             fmap, gw, gh = _pick_banner_font(line_txt, 280, is_hires=True)
             text_w = len(line_txt) * (gw + 1) - 1
@@ -2762,26 +3207,33 @@ def _render_indices_to_image(rows: Sequence[Sequence[int]], double_wide: bool) -
 def _mixed_hires_row_set(config: LoadScreenConfig) -> Tuple[int, ...]:
     """Compute which character rows (0..24) run in 320x200 Hi-Res in Mixed Raster Split mode."""
     hi: Set[int] = set()
+    has_hdr = has_studio_header_bar(config)
     has_title = bool((config.title_text or "").strip()) and config.chrome_style != "Off"
-    has_credit = bool((config.credit_text or "").strip())
-    has_sub = bool((config.subtitle_text or "").strip())
+    has_credit = bool(_effective_credit(config))
+    has_sub = bool(_effective_subtitle(config))
     logo_box = _commodore_logo_cell_box(config.commodore_logo)
+
+    if has_hdr:
+        hi.update(range(0, 4))  # Top showcase header bar (rows 0..3)
 
     if has_title:
         if config.title_position == "Bottom":
-            hi.update(range(17, 22) if (has_credit and has_sub) else range(18, 23))
+            if has_hdr:
+                hi.update(range(18, 23) if has_sub else range(19, 25))
+            else:
+                hi.update(range(17, 22) if (has_credit and has_sub) else range(18, 23))
         elif config.title_position == "Top":
-            hi.update(range(0, 5))
+            hi.update(range(4, 9) if has_hdr else range(0, 5))
     if logo_box is not None:
         _, ly0, _, lh = logo_box
         hi.update(range(ly0, min(25, ly0 + lh)))
     if has_credit and has_sub:
-        if config.title_position == "Bottom":
+        if config.title_position == "Bottom" and not has_hdr:
             hi.update((0, 1, 2))
         else:
             hi.update((22, 23, 24))
     elif has_credit or has_sub:
-        if config.title_position == "Bottom":
+        if config.title_position == "Bottom" and not has_hdr:
             hi.update((0, 1))
         else:
             hi.update((23, 24))
@@ -2832,6 +3284,7 @@ def convert_to_c64_load_screen(source: Image.Image, config: Optional[LoadScreenC
 
         # Stamp crisp pixel-exact, zero-clash overlays AFTER artwork quantization!
         protected: Set[int] = set()
+        protected |= _stamp_c64_header_bar(rows, cfg, is_hires=True, bg_idx=0)
         protected |= _stamp_c64_chrome_title(rows, cfg, is_hires=True, bg_idx=0)
         protected |= _stamp_c64_commodore_logo(
             rows, cfg.commodore_logo, is_hires=True, bg_idx=0, label=cfg.commodore_label
@@ -2944,8 +3397,9 @@ def convert_to_c64_load_screen(source: Image.Image, config: Optional[LoadScreenC
                     doubled[x * 2 + 1] = c
                 rows_320.append(doubled)
 
-        # Stamp razor-sharp 320x200 Hi-Res title, credit, and subtitle!
+        # Stamp razor-sharp 320x200 Hi-Res header badges, title, credit, and subtitle!
         protected = set()
+        protected |= _stamp_c64_header_bar(rows_320, cfg, is_hires=True, bg_idx=0)
         protected |= _stamp_c64_chrome_title(rows_320, cfg, is_hires=True, bg_idx=0)
         protected |= _stamp_c64_commodore_logo(
             rows_320, cfg.commodore_logo, is_hires=True, bg_idx=0, label=cfg.commodore_label
@@ -3026,6 +3480,7 @@ def convert_to_c64_load_screen(source: Image.Image, config: Optional[LoadScreenC
 
     # Stamp crisp pixel-exact, zero-clash overlays directly onto the 160x200 Koala grid!
     protected = set()
+    protected |= _stamp_c64_header_bar(rows, cfg, is_hires=False, bg_idx=bg)
     protected |= _stamp_c64_chrome_title(rows, cfg, is_hires=False, bg_idx=bg)
     protected |= _stamp_c64_commodore_logo(
         rows, cfg.commodore_logo, is_hires=False, bg_idx=bg, label=cfg.commodore_label

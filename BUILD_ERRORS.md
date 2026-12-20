@@ -299,3 +299,157 @@ game check found problems (see the [gamecheck] lines above)
 ```
 
 ---
+
+## [2026-12-19 12:39:07 UTC] BUILD GAME COMPILE — `toolchain_or_missing_file`
+- **Timestamp**: `2026-12-19 12:39:07 UTC`
+- **Stage**: `BUILD GAME COMPILE`
+- **Category**: `toolchain_or_missing_file`
+- **Language**: `asm`
+- **File**: `P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.asm`
+- **AI Context**: `agy | model=gemini-4-neon-high | effort=high`
+
+### Diagnostics
+```text
+building DODGEBALL  88: 1 steps
+KickAssembler not found: set KICKASS_JAR or put KickAss.jar in tools/kickassembler/
+```
+
+---
+
+## [2026-12-19 12:39:37 UTC] BUILD GAME COMPILE — `toolchain_or_missing_file`
+- **Timestamp**: `2026-12-19 12:39:37 UTC`
+- **Stage**: `BUILD GAME COMPILE`
+- **Category**: `toolchain_or_missing_file`
+- **Language**: `asm`
+- **File**: `P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.asm`
+- **AI Context**: `agy | model=gemini-4-neon-high | effort=high`
+
+### Diagnostics
+```text
+building DODGEBALL  88: 1 steps
+KickAssembler not found: set KICKASS_JAR or put KickAss.jar in tools/kickassembler/
+```
+
+---
+
+## [2026-12-19 12:57:19 UTC] BUILD GAME COMPILE — `toolchain_or_missing_file`
+- **Timestamp**: `2026-12-19 12:57:19 UTC`
+- **Stage**: `BUILD GAME COMPILE`
+- **Category**: `toolchain_or_missing_file`
+- **Language**: `asm`
+- **File**: `P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.asm`
+- **AI Context**: `agy | model=gemini-4-neon-high | effort=high`
+
+### Diagnostics
+```text
+building DODGEBALL  88: 1 steps
+KickAssembler not found: set KICKASS_JAR or put KickAss.jar in tools/kickassembler/
+```
+
+---
+
+## [2026-12-19 16:01:48 UTC] BUILD GAME COMPILE — `toolchain_or_missing_file`
+- **Timestamp**: `2026-12-19 16:01:48 UTC`
+- **Stage**: `BUILD GAME COMPILE`
+- **Category**: `toolchain_or_missing_file`
+- **Language**: `asm`
+- **File**: `P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.asm`
+- **AI Context**: `agy | model=gemini-4-neon-high | effort=high`
+
+### Diagnostics
+```text
+building DODGEBALL  88: 1 steps
+KickAssembler not found: set KICKASS_JAR or put KickAss.jar in tools/kickassembler/
+```
+
+---
+
+## [2026-12-19 20:21:56 UTC] BUILD GAME COMPILE — `build_error`
+- **Timestamp**: `2026-12-19 20:21:56 UTC`
+- **Stage**: `BUILD GAME COMPILE`
+- **Category**: `build_error`
+- **Language**: `asm`
+- **File**: `P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.asm`
+- **AI Context**: `agy | model=gemini-4-neon-high | effort=high`
+
+### Diagnostics
+```text
+building DODGEBALL  88: 1 steps
+  [asm] Output dir: P:\C64U-Studio\game_dev\dodgeball_88
+  [asm] parsing
+  [asm] flex pass 1
+  [asm] flex pass 2
+  [asm] flex pass 3
+  [asm] Output pass
+  [asm] Writing prg file: P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.prg
+  [asm] Writing Symbol file: dodgeball_88.sym
+wrote dodgeball_88.prg: 37807 bytes
+wrote dodgeball_88.cfg: 815 bytes
+  [gamecheck] Game check: dodgeball_88.prg, 300 frames [1 MHz Stock Compatibility Mode]
+  [gamecheck] frame 9: CRASH: BRK at $0069
+  [gamecheck] C64U 1.2.1 Monitor Hint: break into built-in monitor -> `d 0801` / `m 0400 04FF`
+  [gamecheck] wrote dodgeball_88_check.txt
+game check found problems (see the [gamecheck] lines above)
+```
+
+---
+
+## [2026-12-19 20:22:03 UTC] BUILD GAME COMPILE — `build_error`
+- **Timestamp**: `2026-12-19 20:22:03 UTC`
+- **Stage**: `BUILD GAME COMPILE`
+- **Category**: `build_error`
+- **Language**: `asm`
+- **File**: `P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.asm`
+- **AI Context**: `agy | model=gemini-4-neon-high | effort=high`
+
+### Diagnostics
+```text
+building DODGEBALL  88: 1 steps
+  [asm] Output dir: P:\C64U-Studio\game_dev\dodgeball_88
+  [asm] parsing
+  [asm] flex pass 1
+  [asm] flex pass 2
+  [asm] flex pass 3
+  [asm] Output pass
+  [asm] Writing prg file: P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.prg
+  [asm] Writing Symbol file: dodgeball_88.sym
+wrote dodgeball_88.prg: 37807 bytes
+wrote dodgeball_88.cfg: 815 bytes
+  [gamecheck] Game check: dodgeball_88.prg, 300 frames [1 MHz Stock Compatibility Mode]
+  [gamecheck] frame 9: CRASH: BRK at $0069
+  [gamecheck] C64U 1.2.1 Monitor Hint: break into built-in monitor -> `d 0801` / `m 0400 04FF`
+  [gamecheck] wrote dodgeball_88_check.txt
+game check found problems (see the [gamecheck] lines above)
+```
+
+---
+
+## [2026-12-19 20:22:10 UTC] BUILD GAME COMPILE — `build_error`
+- **Timestamp**: `2026-12-19 20:22:10 UTC`
+- **Stage**: `BUILD GAME COMPILE`
+- **Category**: `build_error`
+- **Language**: `asm`
+- **File**: `P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.asm`
+- **AI Context**: `agy | model=gemini-4-neon-high | effort=high`
+
+### Diagnostics
+```text
+building DODGEBALL  88: 1 steps
+  [asm] Output dir: P:\C64U-Studio\game_dev\dodgeball_88
+  [asm] parsing
+  [asm] flex pass 1
+  [asm] flex pass 2
+  [asm] flex pass 3
+  [asm] Output pass
+  [asm] Writing prg file: P:\C64U-Studio\game_dev\dodgeball_88\dodgeball_88.prg
+  [asm] Writing Symbol file: dodgeball_88.sym
+wrote dodgeball_88.prg: 37807 bytes
+wrote dodgeball_88.cfg: 815 bytes
+  [gamecheck] Game check: dodgeball_88.prg, 300 frames [1 MHz Stock Compatibility Mode]
+  [gamecheck] frame 9: CRASH: BRK at $0069
+  [gamecheck] C64U 1.2.1 Monitor Hint: break into built-in monitor -> `d 0801` / `m 0400 04FF`
+  [gamecheck] wrote dodgeball_88_check.txt
+game check found problems (see the [gamecheck] lines above)
+```
+
+---
