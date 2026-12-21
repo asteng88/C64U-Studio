@@ -564,3 +564,241 @@ def test_studio_reinsert_safe_after_tab_switch(tmp_path):
     assert rescan[0].frames[0].get_pixel(4, 2) == 3
 
     studio.close()
+
+
+# =============================================================================
+# Porter / ZX Spectrum Variable-Size 1-bpp Sprite Tests
+# =============================================================================
+
+def _make_synthetic_porter_zx_image() -> bytes:
+    """Build a synthetic 10,496-byte ($5800-$80FF) ZX image with pointer-referenced 3-byte & 1-byte header sprites."""
+    base = 0x5800
+    buf = bytearray(10496)
+
+    def _put_hdr3(addr: int, xoff: int, w: int, h: int, seed: int) -> None:
+        off = addr - base
+        buf[off] = xoff
+        buf[off + 1] = w
+        buf[off + 2] = h
+        for r in range(h):
+            for c in range(w):
+                # Distinct non-uniform bit pattern matching real 1-bpp sprite density
+                val = ((r * 37 + c * 73 + seed * 19) & 0xFF)
+                if r in (0, h - 1):
+                    val &= 0x3C
+                buf[off + 3 + r * w + c] = val if (r + c + seed) % 5 != 0 else 0x00
+
+    def _put_hdr1(addr: int, h: int, seed: int) -> None:
+        off = addr - base
+        buf[off] = h
+        for r in range(h):
+            for c in range(2):
+                val = ((r * 53 + c * 41 + seed * 29) & 0xFF)
+                if r == 0:
+                    val &= 0x7E
+                buf[off + 1 + r * 2 + c] = val if (r + seed) % 6 != 0 else 0x00
+
+    # Two 16x24 sprites + one 24x16 sprite (3-byte header, bottom-up)
+    _put_hdr3(0x7796, 0x00, 2, 24, 1)
+    _put_hdr3(0x77C9, 0x00, 2, 24, 2)
+    _put_hdr3(0x77FC, 0x00, 3, 16, 3)
+
+    # Three 16x14 sprites (1-byte header, top-down)
+    _put_hdr1(0x7E9B, 14, 4)
+    _put_hdr1(0x7EB8, 14, 5)
+    _put_hdr1(0x7ED5, 14, 6)
+
+    # Pointer tables at $76FA and $6949
+    for i, ptr in enumerate((0x7796, 0x77C9, 0x77FC)):
+        o = (0x76FA + i * 2) - base
+        buf[o] = ptr & 0xFF
+        buf[o + 1] = (ptr >> 8) & 0xFF
+    for i, ptr in enumerate((0x7E9B, 0x7EB8, 0x7ED5)):
+        o = (0x6949 + i * 2) - base
+        buf[o] = ptr & 0xFF
+        buf[o + 1] = (ptr >> 8) & 0xFF
+    return bytes(buf)
+
+
+def _format_addr_dump_asm(zx_img: bytes, base: int = 0x5800) -> str:
+    lines = [
+        ':BasicUpstart2(entry_main)',
+        '* = $080d "synth_zx Machine Code"',
+        'entry_main:',
+        '    lda #$3b',
+        '    sta $d011',
+        '    lda #$18',
+        '    sta $d018',
+        '    rts',
+    ]
+    for off in range(0, len(zx_img), 16):
+        chunk = zx_img[off : off + 16]
+        hexes = ", ".join(f"${b:02x}" for b in chunk)
+        lines.append(f"    .byte {hexes}  // ${base + off:04X}")
+    return "\n".join(lines) + "\n"
+
+
+def test_zx_1bpp_codec_roundtrip():
+    """Verify bit-exact decode/encode round-trip for both bottom-up and top-down variable-size ZX sprites."""
+    from c64u_studio.sprite_scanner import decode_zx_1bpp, encode_zx_1bpp
+
+    for w_bytes, h, bottom_up in ((2, 24, True), (3, 24, True), (3, 16, True), (2, 14, False), (2, 8, False)):
+        raw = bytes(((i * 37 + 13) & 0xFF) for i in range(w_bytes * h))
+        fr = decode_zx_1bpp(raw, width_bytes=w_bytes, height=h, bottom_up=bottom_up, name="zx_test")
+        assert fr.width == w_bytes * 8
+        assert fr.height == h
+        assert fr.mode == "hires"
+        assert encode_zx_1bpp(fr, width_bytes=w_bytes, height=h, bottom_up=bottom_up) == raw
+
+
+def test_scan_and_reinsert_porter_zx_addr_dump_jetpac(tmp_path):
+    """Auto-find all Porter ZX sprites in decompiled jetpac.asm, filter bitmap noise, relocate & recompile cleanly."""
+    import shutil
+    import subprocess
+    from c64u_studio.sprite_scanner import reinsert_sprite_group_detailed
+
+    real_jetpac = Path(r"P:\porter\ported_games\Jetpac\c64_studio\jetpac\jetpac.asm")
+    if real_jetpac.is_file():
+        orig_text = real_jetpac.read_text(encoding="utf-8", errors="replace")
+        src_path = real_jetpac
+        using_real = True
+    else:
+        orig_text = _format_addr_dump_asm(_make_synthetic_porter_zx_image())
+        src_path = tmp_path / "synth_jetpac.asm"
+        src_path.write_text(orig_text, encoding="utf-8")
+        using_real = False
+
+    groups = scan_asm_sprites(orig_text, source_kind="file", file_path=src_path)
+    # Zero false-positive C64 64-byte bitmap screen groups from $2000-$3FFF!
+    assert not any(
+        g.format_kind == "asm_addr_dump" and g.frame_spans and 0x2000 <= (g.frame_spans[0].base_address or 0) < 0x4000
+        for g in groups
+    )
+    zx_groups = [g for g in groups if g.format_kind == "asm_zx_addr_dump"]
+    assert zx_groups
+
+    all_addrs = {sp.base_address: (g.width, g.height, sp.zx_bottom_up, sp.zx_header_raw) for g in zx_groups for sp in g.frame_spans}
+    assert 0x7796 in all_addrs and all_addrs[0x7796][:3] == (16, 24, True)
+    assert 0x7E9B in all_addrs and all_addrs[0x7E9B][:3] == (16, 14, False)
+
+    if using_real:
+        assert len(all_addrs) == 48
+        assert all_addrs[0x7BCC][:3] == (24, 16, True)
+        assert all_addrs[0x7C65][:3] == (16, 16, True)
+        assert all_addrs[0x7E1C][:3] == (16, 11, True)
+
+    # Modify a pixel in the $7796 group, prepend comment lines (shifting offsets!), and verify anchored relocation
+    target_grp = next(g for g in zx_groups if any(sp.base_address == 0x7796 for sp in g.frame_spans))
+    edited_frames = [f.clone() for f in target_grp.frames]
+    t_idx = next(i for i, sp in enumerate(target_grp.frame_spans) if sp.base_address == 0x7796)
+    old_px = edited_frames[t_idx].get_pixel(0, 0)
+    edited_frames[t_idx].set_pixel(0, 0, 0 if old_px else 1)
+
+    shifted_text = "// user added comment 1\n// user added comment 2\n" + orig_text
+    res = reinsert_sprite_group_detailed(shifted_text, target_grp, edited_frames)
+    assert res.relocated is True
+    assert res.bytes_changed == 1
+    assert len(res.updated_text) == len(shifted_text)
+
+    # Re-scan confirms pixel persisted and header bytes untouched
+    rescan = scan_asm_sprites(res.updated_text, source_kind="file", file_path=src_path)
+    rs_grp = next(g for g in rescan if g.format_kind == "asm_zx_addr_dump" and any(sp.base_address == 0x7796 for sp in g.frame_spans))
+    rs_idx = next(i for i, sp in enumerate(rs_grp.frame_spans) if sp.base_address == 0x7796)
+    assert rs_grp.frames[rs_idx].get_pixel(0, 0) == (0 if old_px else 1)
+    assert rs_grp.frame_spans[rs_idx].zx_header_raw == target_grp.frame_spans[t_idx].zx_header_raw
+
+    # Compile modified real jetpac.asm with KickAssembler and verify exact PRG size (when original compiles cleanly)
+    if using_real:
+        jar = Path(__file__).resolve().parent.parent / "tools" / "kickassembler" / "KickAss.jar"
+        if shutil.which("java") and jar.is_file():
+            orig_asm = tmp_path / "jetpac_orig.asm"
+            mod_asm = tmp_path / "jetpac_mod.asm"
+            orig_asm.write_text(orig_text, encoding="utf-8")
+            mod_asm.write_text(res.updated_text, encoding="utf-8")
+            p0 = subprocess.run(["java", "-jar", str(jar), str(orig_asm)], cwd=str(tmp_path), capture_output=True, text=True)
+            p1 = subprocess.run(["java", "-jar", str(jar), str(mod_asm)], cwd=str(tmp_path), capture_output=True, text=True)
+            if p0.returncode == 0:
+                assert p1.returncode == 0, p1.stdout + p1.stderr
+                assert (tmp_path / "jetpac_mod.prg").stat().st_size == (tmp_path / "jetpac_orig.prg").stat().st_size
+            else:
+                # External user file already fails KickAssembler on its own; ensure our patch introduced no new errors
+                assert p1.returncode == p0.returncode
+                assert p1.stdout.splitlines()[-4].strip() == p0.stdout.splitlines()[-4].strip()
+
+
+def test_scan_and_reinsert_porter_bin_zx_image(tmp_path):
+    """Auto-find and patch Porter ZX sprites inside `.import binary "game.image.bin"` projects."""
+    from c64u_studio.sprite_scanner import reinsert_binary_sprite_group
+
+    real_bin = Path(r"P:\porter\ported_games\Jetpac\port\game.image.bin")
+    bin_path = tmp_path / "game.image.bin"
+    if real_bin.is_file():
+        bin_path.write_bytes(real_bin.read_bytes())
+    else:
+        bin_path.write_bytes(_make_synthetic_porter_zx_image())
+    orig_len = bin_path.stat().st_size
+
+    asm_path = tmp_path / "game.native.6502.asm"
+    asm_src = f'* = $5800 "ZX memory image 0"\n.import binary "game.image.bin", 0, {orig_len}\n'
+    asm_path.write_text(asm_src, encoding="utf-8")
+
+    groups = scan_asm_sprites(asm_src, source_kind="file", file_path=asm_path)
+    bin_groups = [g for g in groups if g.format_kind == "bin_zx_image"]
+    assert bin_groups
+    target = next(g for g in bin_groups if any(sp.base_address == 0x7796 for sp in g.frame_spans))
+    assert target.bin_file_path == bin_path.resolve()
+
+    edited = [f.clone() for f in target.frames]
+    t_idx = next(i for i, sp in enumerate(target.frame_spans) if sp.base_address == 0x7796)
+    old_px = edited[t_idx].get_pixel(1, 0)
+    edited[t_idx].set_pixel(1, 0, 0 if old_px else 1)
+
+    res = reinsert_binary_sprite_group(target, edited)
+    assert res.bytes_changed == 1
+    assert bin_path.stat().st_size == orig_len
+
+    rescan = scan_asm_sprites(asm_src, source_kind="file", file_path=asm_path)
+    rs_grp = next(g for g in rescan if g.format_kind == "bin_zx_image" and any(sp.base_address == 0x7796 for sp in g.frame_spans))
+    rs_idx = next(i for i, sp in enumerate(rs_grp.frame_spans) if sp.base_address == 0x7796)
+    assert rs_grp.frames[rs_idx].get_pixel(1, 0) == (0 if old_px else 1)
+
+
+def test_sprite_studio_window_loads_and_reinserts_zx_sprite(tmp_path):
+    """Sprite Studio loads variable-size 16x24 Porter ZX sprites, edits pixels, and re-inserts cleanly."""
+    from c64u_studio.c64_studio import C64StudioApp
+
+    root = getattr(tk, "_default_root", None)
+    if root is None:
+        root = tk.Tk()
+    root.withdraw()
+
+    zx_asm = tmp_path / "zx_game.asm"
+    zx_asm.write_text(_format_addr_dump_asm(_make_synthetic_porter_zx_image()), encoding="utf-8")
+
+    app = C64StudioApp(root=root, skip_boot=True, start_maximized=False)
+    app.load_project_file(zx_asm)
+    root.update_idletasks()
+    app.action_find_game_sprites()
+    root.update_idletasks()
+
+    studio = app._sprite_studio_window
+    assert studio is not None
+    zx_grp = next(g for g in studio.discovered_groups if g.format_kind == "asm_zx_addr_dump" and g.width == 16 and g.height == 24)
+    studio.load_discovered_group(zx_grp)
+    root.update_idletasks()
+
+    assert studio.project.width == 16
+    assert studio.project.height == 24
+    assert studio.size_var.get() == "16x24"
+    old_px = studio.project.frames[0].get_pixel(0, 0)
+    studio.project.frames[0].set_pixel(0, 0, 0 if old_px else 1)
+
+    ok, msg = studio.action_reinsert_into_code()
+    root.update_idletasks()
+    assert ok, msg
+
+    rescan = scan_asm_sprites(app.asm_text.get("1.0", "end-1c"))
+    rs_grp = next(g for g in rescan if g.format_kind == "asm_zx_addr_dump" and g.width == 16 and g.height == 24)
+    assert rs_grp.frames[0].get_pixel(0, 0) == (0 if old_px else 1)
+
+    studio.close()

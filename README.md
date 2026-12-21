@@ -1,6 +1,6 @@
 # C64U Studio
 
-[![Release: v0.3.7](https://img.shields.io/badge/Release-v0.3.7-blue.svg)](https://github.com/asteng88/C64U-Studio/releases/tag/v0.3.7)
+[![Release: v0.3.8](https://img.shields.io/badge/Release-v0.3.8-blue.svg)](https://github.com/asteng88/C64U-Studio/releases/tag/v0.3.8)
 [![Build & Release (3-OS)](https://github.com/asteng88/C64U-Studio/actions/workflows/release.yml/badge.svg)](https://github.com/asteng88/C64U-Studio/actions/workflows/release.yml)
 [![Platforms: Windows | Linux | macOS](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20macOS-informational.svg)](https://github.com/asteng88/C64U-Studio/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)

@@ -481,6 +481,7 @@ PLATFORM_SPECS: Dict[str, Dict[str, Any]] = {
         "modes": {
             "multicolor": {"label": "Multicolor (2bpp, 12x21 wide)", "step_x": 2, "slots": 4},
             "hires": {"label": "High-Res (1bpp, 24x21)", "step_x": 1, "slots": 2},
+            "hires_stack": {"label": "Stacked Hi-Res (1px, 4 colors)", "step_x": 1, "slots": 5},
             "overlay": {"label": "Overlay (MC + Hi-Res Outline)", "step_x": 1, "slots": 5},
         },
         "exports": [
@@ -503,6 +504,8 @@ def _default_color_slots(platform: str, mode: str) -> List[int]:
     _ = platform
     if mode == "hires":
         return [0, 1]
+    if mode == "hires_stack":
+        return [0, 1, 2, 7, 3]  # bg, Layer 1=White, Layer 2=Red, Layer 3=Yellow, Layer 4=Cyan
     if mode == "overlay":
         return [0, 2, 1, 7, 11]  # bg, mc1=Red, main=White, mc2=Yellow, overlay=DkGrey
     return [0, 2, 1, 7]  # bg, mc1=Red, main=White, mc2=Yellow
@@ -601,7 +604,8 @@ class MultiPlatformSpriteFrame:
         sx = self.step_x
         nx0 = (start_x // sx) * sx
         q: deque[Tuple[int, int]] = deque([(nx0, start_y)])
-        visited = set()
+        visited: set[Tuple[int, int]] = set()
+        # Phase 1: collect full 4-connected region without mutating grid (safe for 2px overlay pairs!)
         while q:
             cx, cy = q.popleft()
             if (cx, cy) in visited or not (0 <= cx < self.width and 0 <= cy < self.height):
@@ -609,12 +613,14 @@ class MultiPlatformSpriteFrame:
             if self.get_pixel(cx, cy) != target:
                 continue
             visited.add((cx, cy))
-            self.set_pixel(cx, cy, new_val)
             for dx, dy in ((-sx, 0), (sx, 0), (0, -1), (0, 1)):
                 nx, ny = cx + dx, cy + dy
                 if 0 <= nx < self.width and 0 <= ny < self.height and (nx, ny) not in visited:
                     if self.get_pixel(nx, ny) == target:
                         q.append((nx, ny))
+        # Phase 2: apply new color slot to all collected coordinates
+        for cx, cy in visited:
+            self.set_pixel(cx, cy, new_val)
 
     def draw_line(self, x0: int, y0: int, x1: int, y1: int, val: int) -> None:
         """Bresenham line primitive respecting hardware pixel width."""
@@ -824,6 +830,17 @@ class MultiPlatformSpriteFrame:
                                 b |= v << ((3 - p) * 2)
                             out.append(b)
                     out.append(0)
+                elif self.mode == "hires_stack":
+                    # Stacked Hi-Res: 4 independent 1px 64-byte sprite layers (slots 1..4)
+                    for layer in (1, 2, 3, 4):
+                        for y in range(21):
+                            for bi in range(3):
+                                b = 0
+                                for bit in range(8):
+                                    if self.get_pixel(ox + bi * 8 + bit, oy + y) == layer:
+                                        b |= 1 << (7 - bit)
+                                out.append(b)
+                        out.append(0)
                 else:
                     # Overlay: 64-byte Multicolor block (slots 1..3) + 64-byte Hires outline block (slot 4)
                     mc = bytearray()
@@ -989,7 +1006,23 @@ class SpriteAnimationProject:
             f"    lda #${main_c:02x}",
             f"    sta $d027  // Sprite 0 main color",
         ]
-        if self.mode in ("multicolor", "overlay"):
+        if self.mode == "hires_stack":
+            lines = [
+                f"// ====================================================================",
+                f"// C64U Studio Sprite Export: {self.name} ({self.mode.upper()}, {self.width}x{self.height})",
+                f"// Frames: {len(self.frames)} | FPS: {self.fps}",
+                f"// ====================================================================",
+                f"setup_{self.name}_colors:",
+                f"    lda #${slots[1]:02x}",
+                f"    sta $d027  // Layer 1 hi-res color",
+                f"    lda #${slots[2]:02x}",
+                f"    sta $d028  // Layer 2 hi-res color",
+                f"    lda #${slots[3]:02x}",
+                f"    sta $d029  // Layer 3 hi-res color",
+                f"    lda #${slots[4]:02x}",
+                f"    sta $d02a  // Layer 4 hi-res color",
+            ]
+        elif self.mode in ("multicolor", "overlay"):
             lines.extend([
                 f"    lda #${mc1:02x}",
                 f"    sta $d025  // Multicolor shared 1",
@@ -1067,9 +1100,59 @@ class SpriteAnimationProject:
         bg, mc1, main_c, mc2, ov_c = slots[0], slots[1], slots[2], slots[3], slots[4]
         is_mc = self.mode in ("multicolor", "overlay")
         is_ov = self.mode == "overlay"
+        is_hs = self.mode == "hires_stack"
         frame_delay = max(1, int(round(50 / max(1, self.fps))))
         n_frames = len(self.frames)
-        step_ptrs = 2 if is_ov else 1
+        step_ptrs = 4 if is_hs else (2 if is_ov else 1)
+
+        if is_hs:
+            color_setup = [
+                f"    lda #${slots[1]:02x}",
+                "    sta $d027",
+                f"    lda #${slots[2]:02x}",
+                "    sta $d028",
+                f"    lda #${slots[3]:02x}",
+                "    sta $d029",
+                f"    lda #${slots[4]:02x}",
+                "    sta $d02a",
+            ]
+            pos_setup = [
+                "    lda #$a8",
+                "    sta $d000",
+                "    sta $d002",
+                "    sta $d004",
+                "    sta $d006",
+                "    lda #$88",
+                "    sta $d001",
+                "    sta $d003",
+                "    sta $d005",
+                "    sta $d007",
+                "    lda #$00",
+                "    sta $d010",
+                "    lda #$0f",
+            ]
+        else:
+            color_setup = [
+                f"    lda #${main_c:02x}",
+                "    sta $d027",
+                f"    lda #${mc1:02x}",
+                "    sta $d025",
+                f"    lda #${mc2:02x}",
+                "    sta $d026",
+                f"    lda #${ov_c:02x}",
+                "    sta $d028",
+            ]
+            pos_setup = [
+                "    lda #$a8",
+                "    sta $d000",
+                "    sta $d002",
+                "    lda #$88",
+                "    sta $d001",
+                "    sta $d003",
+                "    lda #$00",
+                "    sta $d010",
+                f"    lda #${0x03 if is_ov else 0x01:02x}",
+            ]
 
         lines = [
             "BasicUpstart2(start)",
@@ -1088,25 +1171,10 @@ class SpriteAnimationProject:
             "    sta $0700,x",
             "    inx",
             "    bne clr_scr",
-            f"    lda #${main_c:02x}",
-            "    sta $d027",
-            f"    lda #${mc1:02x}",
-            "    sta $d025",
-            f"    lda #${mc2:02x}",
-            "    sta $d026",
-            f"    lda #${ov_c:02x}",
-            "    sta $d028",
+            *color_setup,
             f"    lda #${0x01 if is_mc else 0x00:02x}",
             "    sta $d01c",
-            "    lda #$a8",
-            "    sta $d000",
-            "    sta $d002",
-            "    lda #$88",
-            "    sta $d001",
-            "    sta $d003",
-            "    lda #$00",
-            "    sta $d010",
-            f"    lda #${0x03 if is_ov else 0x01:02x}",
+            *pos_setup,
             "    sta $d015",
             "    sta $d017",
             "    sta $d01d",
@@ -1127,7 +1195,17 @@ class SpriteAnimationProject:
             "    lda frame_ptrs,x",
             "    sta $07f8",
         ]
-        if is_ov:
+        if is_hs:
+            lines.extend([
+                "    clc",
+                "    adc #$01",
+                "    sta $07f9",
+                "    adc #$01",
+                "    sta $07fa",
+                "    adc #$01",
+                "    sta $07fb",
+            ])
+        elif is_ov:
             lines.extend(["    clc", "    adc #$01", "    sta $07f9"])
         lines.extend([
             "    dec frame_cnt",

@@ -4,6 +4,23 @@ All notable changes to **C64U Studio** are documented in this file.
 
 ---
 
+## [0.3.8] — 2026-12-20 — Load Screen Showcase Controls, Porter ZX Sprite Auto-Finder & Intuitive Paint Palette
+
+### Highlights & Fixes
+- **Load Screen Studio Showcase Controls & Blank Canvas**:
+  - Added 6 live-updating checkboxes for the showcase layout: **Made On C64U Studio** (top-left), **Commodore Logo** (top-center), **Made For U + C64 5-Color Bar** (top-right), **Bottom Prompt Text** (`PRESS ANY KEY OR FIRE TO START` with multi-color divider), **Title Shadow**, and **3D Title** extrusion — all rendered clash-free across Koala, Mixed Split, and Hi-Res.
+  - Added a **Create a New Screen** button to start from a 100% blank black C64 canvas ready for pixel drawing or fresh overlays.
+- **Porter / ZX Spectrum Sprite Auto-Finder & Compile-Safe Re-Inserter**:
+  - Enhanced Sprite Studio's Auto-Find (`sprite_scanner.py`) to discover variable-size 1-bpp ZX Spectrum sprites in Porter-ported C64 projects — both decompiled/inlined `.byte ... // $XXXX` ASM (e.g., all 48 Jetpac sprites with 0 false positives) and `.import binary "game.image.bin"` projects.
+  - Eliminated false-positive 64-byte C64 sprite hits on active VIC-II bitmap screens (`$2000-$3FFF` via `$D011`) and claimed ZX memory images.
+  - Added compile-safe in-place re-insertion (`asm_zx_addr_dump` and `bin_zx_image` via `reinsert_binary_sprite_group()`) with header-byte verification, anchored address relocation, and exact file/PRG length preservation.
+- **Intuitive Sprite Studio Paint Palette & 1×1-Pixel `Stacked Hi-Res` (`hires_stack`) Mode**:
+  - Left-clicking any of the 16 C64 palette colors now selects a brush to paint or flood-fill individual pixels without recoloring existing pixels (right-clicking explicitly swaps the active slot's color).
+  - Replaced `Active Color Slots` with **Colors Used in Sprite** featuring a dark **`Transparent (Erase)`** button and labeled C64 hardware register chips.
+  - Added 1×1-pixel **Stacked Hi-Res (`hires_stack`, up to 4 independent colors via `$D027..$D02A`)** as the auto-upgrade target from `hires`, fixing the 2-pixel-wide painting issue when coloring 1px Hi-Res / Jetpac sprites, plus two-phase `flood_fill` and exact 2×1 hover cursor alignment for `overlay` multicolor slots.
+
+---
+
 ## [0.3.7] — 2026-12-19 — Windows Deferred In-App Self-Updater & macOS Editor Deletion Fix
 
 ### Fixes

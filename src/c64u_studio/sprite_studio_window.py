@@ -63,6 +63,7 @@ from .sprite_animator import (
 from .sprite_import import import_image_to_frames
 from .sprite_scanner import (
     DiscoveredSpriteGroup,
+    reinsert_binary_sprite_group,
     reinsert_sprite_group,
     reinsert_sprite_group_detailed,
     scan_game_sprites,
@@ -198,6 +199,7 @@ class SpriteStudioWindow:
         self.filmstrip_inner: Optional[tk.Widget] = None
         self.slots_container: Optional[tk.Widget] = None
         self.palette_container: Optional[tk.Widget] = None
+        self.active_color_lbl: Optional[tk.Label] = None
         self.right_tabs: Dict[str, tk.Widget] = {}
         self.right_tab_btns: Dict[str, Any] = {}
         self.active_right_tab: str = "animate"
@@ -616,15 +618,36 @@ class SpriteStudioWindow:
             pady=3,
         ).pack(fill=tk.X, pady=(0, 8))
 
-        # Active Color Slots
-        ms.label(left, "Active Color Slots" if ms.is_modern else "COLOR SLOTS:", surface="surface", bold=True, retro_fg_key="accent_bright").pack(fill=tk.X, pady=(0, 4))
-        self.slots_container = ms.frame(left, surface="surface")
-        self.slots_container.pack(fill=tk.X, pady=(0, 8))
-
-        # Hardware Palette Swatches
-        ms.label(left, "Hardware Palette (Click to Assign)" if ms.is_modern else "HARDWARE PALETTE:", surface="surface", bold=True, retro_fg_key="accent_bright").pack(fill=tk.X, pady=(0, 4))
+        # Paint Palette (Left-Click to pick paint color • Right-Click to replace active sprite color)
+        ms.label(
+            left,
+            "Paint Palette (Right-Click to Swap)" if ms.is_modern else "PAINT PALETTE:",
+            surface="surface",
+            bold=True,
+            retro_fg_key="accent_bright",
+        ).pack(fill=tk.X, pady=(0, 4))
         self.palette_container = ms.frame(left, surface="surface")
-        self.palette_container.pack(fill=tk.BOTH, expand=True)
+        self.palette_container.pack(fill=tk.X, pady=(0, 3))
+        self.active_color_lbl = ms.label(
+            left,
+            "Brush: 1 White",
+            surface="surface",
+            muted=ms.is_modern,
+            retro_fg_key="cyan",
+            anchor="w",
+        )
+        self.active_color_lbl.pack(fill=tk.X, pady=(0, 8))
+
+        # Colors Used in Sprite (transparent eraser + hardware C64 color chips)
+        ms.label(
+            left,
+            "Colors Used in Sprite" if ms.is_modern else "SPRITE COLORS:",
+            surface="surface",
+            bold=True,
+            retro_fg_key="accent_bright",
+        ).pack(fill=tk.X, pady=(0, 4))
+        self.slots_container = ms.frame(left, surface="surface")
+        self.slots_container.pack(fill=tk.BOTH, expand=True)
 
         # --- CENTER COLUMN: Pixel Canvas + Animation Filmstrip ---
         center = ms.frame(body, surface="bg")
@@ -1430,7 +1453,9 @@ class SpriteStudioWindow:
         snap = self._undo_stack.pop()
         self.project = SpriteAnimationProject.from_dict(snap["project"])
         self.current_frame_idx = int(snap["idx"])
+        self._sync_platform_combos()
         self._rebuild_slot_buttons()
+        self._rebuild_palette_swatches()
         self._refresh_all()
         self._sync_undo_buttons()
 
@@ -1441,7 +1466,9 @@ class SpriteStudioWindow:
         snap = self._redo_stack.pop()
         self.project = SpriteAnimationProject.from_dict(snap["project"])
         self.current_frame_idx = int(snap["idx"])
+        self._sync_platform_combos()
         self._rebuild_slot_buttons()
+        self._rebuild_palette_swatches()
         self._refresh_all()
         self._sync_undo_buttons()
 
@@ -1547,7 +1574,11 @@ class SpriteStudioWindow:
                     menu.add_command(label=v, command=lambda val=v: (var.set(val) if var else None, fn(val)))
 
         _update_combo(self.mode_combo, list(spec["modes"].keys()), self.mode_var, self._on_mode_change)
-        _update_combo(self.size_combo, [f"{w}x{h}" for w, h in spec["sizes"]], self.size_var, self._on_size_change)
+        sizes = [f"{w}x{h}" for w, h in spec["sizes"]]
+        cur_sz = f"{self.project.width}x{self.project.height}"
+        if cur_sz not in sizes:
+            sizes.append(cur_sz)
+        _update_combo(self.size_combo, sizes, self.size_var, self._on_size_change)
         export_keys = [k for k, _ in spec["exports"]]
         if self.export_fmt_var and self.export_fmt_var.get() not in export_keys:
             self.export_fmt_var.set(export_keys[0])
@@ -1559,16 +1590,122 @@ class SpriteStudioWindow:
         )
 
     # -------------------------------------------------------------------------
-    # Color Slots & Hardware Palette Swatches
+    # Paint Palette & Colors Used in Sprite
     # -------------------------------------------------------------------------
+
+    def _fg_slots_for_mode(self, mode: Optional[str] = None) -> List[int]:
+        m = (mode or self.project.mode).lower()
+        if m == "hires":
+            return [1]
+        if m == "hires_stack":
+            return [1, 2, 3, 4]
+        if m == "overlay":
+            return [2, 1, 3, 4]
+        return [2, 1, 3]
+
+    def _used_fg_slots(self) -> set[int]:
+        used: set[int] = set()
+        for fr in self.project.frames:
+            for row in fr.grid:
+                for v in row:
+                    if v > 0:
+                        used.add(int(v))
+        return used
+
+    def _active_brush_color_id(self) -> Optional[int]:
+        if self.active_slot <= 0:
+            return None
+        f = self.current_frame
+        if self.active_slot < len(f.color_slots):
+            return int(f.color_slots[self.active_slot]) & 0x0F
+        return None
+
+    def _upgrade_mode_preserving_pixels(self, target_mode: str) -> None:
+        """Upgrade sprite mode (hires -> hires_stack or multicolor -> overlay) without losing or recoloring pixels."""
+        old_mode = self.project.mode.lower()
+        if old_mode == target_mode:
+            return
+        if old_mode == "hires" and target_mode == "hires_stack":
+            new_frames: List[MultiPlatformSpriteFrame] = []
+            for f in self.project.frames:
+                old_bg = f.color_slots[0] if len(f.color_slots) > 0 else 0
+                old_c1 = f.color_slots[1] if len(f.color_slots) > 1 else 1
+                new_grid = [[1 if v > 0 else 0 for v in row] for row in f.grid]
+                new_frames.append(
+                    MultiPlatformSpriteFrame(
+                        platform=self.project.platform,
+                        mode="hires_stack",
+                        width=f.width,
+                        height=f.height,
+                        name=f.name,
+                        color_slots=[old_bg, old_c1, 2, 7, 3],
+                        grid=new_grid,
+                    )
+                )
+            self.project.mode = "hires_stack"
+            self.project.frames = new_frames
+        elif old_mode == "hires" and target_mode == "overlay":
+            new_frames: List[MultiPlatformSpriteFrame] = []
+            for f in self.project.frames:
+                old_bg = f.color_slots[0] if len(f.color_slots) > 0 else 0
+                old_c1 = f.color_slots[1] if len(f.color_slots) > 1 else 1
+                new_grid = [[4 if v > 0 else 0 for v in row] for row in f.grid]
+                new_frames.append(
+                    MultiPlatformSpriteFrame(
+                        platform=self.project.platform,
+                        mode="overlay",
+                        width=f.width,
+                        height=f.height,
+                        name=f.name,
+                        color_slots=[old_bg, 2, 1, 7, old_c1],
+                        grid=new_grid,
+                    )
+                )
+            self.project.mode = "overlay"
+            self.project.frames = new_frames
+        elif old_mode == "multicolor" and target_mode == "overlay":
+            new_frames = []
+            for f in self.project.frames:
+                slots = list(f.color_slots[:4])
+                while len(slots) < 4:
+                    slots.append(1)
+                slots.append(11)
+                new_frames.append(
+                    MultiPlatformSpriteFrame(
+                        platform=self.project.platform,
+                        mode="overlay",
+                        width=f.width,
+                        height=f.height,
+                        name=f.name,
+                        color_slots=slots,
+                        grid=[list(row) for row in f.grid],
+                    )
+                )
+            self.project.mode = "overlay"
+            self.project.frames = new_frames
+        if self.mode_var:
+            self.mode_var.set(self.project.mode)
+        self._sync_platform_combos()
 
     def _slot_labels_for_current(self) -> List[Tuple[int, str]]:
         m = self.project.mode
         if m == "hires":
-            return [(0, "0: Trans/BG"), (1, "1: Sprite ($D027)")]
+            return [(1, "Sprite ($D027)")]
+        if m == "hires_stack":
+            return [
+                (1, "Layer 1 ($D027)"),
+                (2, "Layer 2 ($D028)"),
+                (3, "Layer 3 ($D029)"),
+                (4, "Layer 4 ($D02A)"),
+            ]
         if m == "overlay":
-            return [(0, "0: Trans"), (1, "1: MC1 ($D025)"), (2, "2: Main ($D027)"), (3, "3: MC2 ($D026)"), (4, "4: Outline ($D028)")]
-        return [(0, "0: Trans/BG"), (1, "1: MC1 ($D025)"), (2, "2: Main ($D027)"), (3, "3: MC2 ($D026)")]
+            return [
+                (1, "MC1 ($D025)"),
+                (2, "Main ($D027)"),
+                (3, "MC2 ($D026)"),
+                (4, "Outline ($D028)"),
+            ]
+        return [(1, "MC1 ($D025)"), (2, "Main ($D027)"), (3, "MC2 ($D026)")]
 
     def _rebuild_slot_buttons(self) -> None:
         if self.slots_container is None:
@@ -1579,19 +1716,42 @@ class SpriteStudioWindow:
 
         f = self.current_frame
         pal = get_platform_palette(self.project.platform)
-        slots = self._slot_labels_for_current()
+        used = self._used_fg_slots()
 
-        for slot_val, lbl in slots:
-            if slot_val == 0:
-                swatch_hex = f.bg_hex()
-            else:
-                swatch_hex = f.pixel_hex(slot_val) or pal[slot_val % len(pal)]["hex"]
+        # 0: Always render Transparent (Erase) as a clean neutral dark button (never white!)
+        is_trans_sel = self.active_slot == 0
+        t_bg = "#334155" if is_trans_sel else "#1E293B"
+        t_btn = FlatColorButton(
+            self.slots_container,
+            text=f"{'▶ ' if is_trans_sel else '  '}Transparent (Erase)",
+            command=lambda: self.select_slot(0),
+            bg=t_bg,
+            fg="#F8FAFC",
+            activebackground="#475569",
+            activeforeground="#FFFFFF",
+            font=(self.ms.ui_font, 8, "bold"),
+            relief=tk.SOLID if is_trans_sel else tk.FLAT,
+            bd=2 if is_trans_sel else 0,
+            anchor="w",
+            padx=8,
+            pady=3,
+            cursor="hand2",
+        )
+        t_btn.pack(fill=tk.X, pady=1)
+        self.slot_buttons.append(t_btn)
+
+        for slot_val, reg_lbl in self._slot_labels_for_current():
+            cid = (f.color_slots[slot_val] & 0x0F) if slot_val < len(f.color_slots) else (slot_val & 0x0F)
+            entry = pal[cid % len(pal)]
+            swatch_hex = str(entry["hex"])
+            cname = str(entry["name"])
             r, g, b = hex_to_rgb(swatch_hex)
             fg_col = "#000000" if (r * 0.299 + g * 0.587 + b * 0.114) > 135 else "#FFFFFF"
             is_sel = slot_val == self.active_slot
+            unused_tag = "" if slot_val in used else " (unused)"
             btn = FlatColorButton(
                 self.slots_container,
-                text=f"{'▶ ' if is_sel else '  '}{lbl}",
+                text=f"{'▶ ' if is_sel else '  '}{cid:X} {cname} — {reg_lbl}{unused_tag}",
                 command=lambda sv=slot_val: self.select_slot(sv),
                 bg=swatch_hex,
                 fg=fg_col,
@@ -1613,6 +1773,7 @@ class SpriteStudioWindow:
         if self.active_tool == "eraser" and slot_val > 0:
             self.set_tool("pen")
         self._rebuild_slot_buttons()
+        self._rebuild_palette_swatches()
 
     def _rebuild_palette_swatches(self) -> None:
         if self.palette_container is None:
@@ -1622,7 +1783,7 @@ class SpriteStudioWindow:
         self.palette_buttons.clear()
 
         pal = get_platform_palette("c64")
-        shown = pal
+        active_cid = self._active_brush_color_id()
         cols = 8
 
         grid_f = self.ms.frame(self.palette_container, surface="surface")
@@ -1630,38 +1791,140 @@ class SpriteStudioWindow:
         for c in range(cols):
             grid_f.columnconfigure(c, weight=1)
 
-        for idx, entry in enumerate(shown):
+        for idx, entry in enumerate(pal):
             cid = int(entry["id"])
             hx = str(entry["hex"])
             r, g, b = hex_to_rgb(hx)
             fg_col = "#000000" if (r * 0.299 + g * 0.587 + b * 0.114) > 135 else "#FFFFFF"
+            is_active = active_cid is not None and cid == active_cid
             sw = FlatColorButton(
                 grid_f,
-                text=f"{cid:X}" if len(pal) <= 16 else "",
+                text=f"{cid:X}",
                 command=lambda color_id=cid: self.on_palette_swatch_click(color_id),
                 bg=hx,
                 fg=fg_col,
                 activebackground=hx,
                 activeforeground=fg_col,
                 font=(self.ms.code_font, 7, "bold"),
-                relief=tk.FLAT,
+                relief=tk.SOLID if is_active else tk.FLAT,
+                bd=2 if is_active else 0,
+                highlightthickness=2 if is_active else 0,
+                highlightbackground="#FACC15",
                 width=3,
                 height=1,
                 cursor="hand2",
             )
+            sw.bind("<Button-3>", lambda _e, color_id=cid: self.on_palette_swatch_recolor(color_id))
+            sw.bind("<Button-2>", lambda _e, color_id=cid: self.on_palette_swatch_recolor(color_id))
             sw.grid(row=idx // cols, column=idx % cols, sticky="ew", padx=1, pady=1)
             self.palette_buttons.append(sw)
 
+        if self.active_color_lbl is not None and self.active_color_lbl.winfo_exists():
+            if active_cid is None:
+                self.active_color_lbl.configure(text="Brush: Transparent (Erase)")
+            else:
+                cname = str(pal[active_cid % len(pal)]["name"])
+                self.active_color_lbl.configure(text=f"Brush: {active_cid:X} {cname}")
+
     def on_palette_swatch_click(self, color_id: int) -> None:
-        # Assign chosen C64 hardware color to the active slot across all frames (consistent sprite palette!)
+        """Select a C64 color for painting/filling individual pixels WITHOUT recoloring existing pixels."""
+        cid = int(color_id) & 0x0F
+        pal = get_platform_palette("c64")
+        cname = str(pal[cid % len(pal)]["name"])
+        if self.active_tool in ("eraser", "dropper"):
+            self.set_tool("pen")
+
+        f = self.current_frame
+        fg_slots = self._fg_slots_for_mode()
+
+        # 1. Color already exists in one of this sprite's foreground slots -> just select it!
+        for s in fg_slots:
+            if s < len(f.color_slots) and (f.color_slots[s] & 0x0F) == cid:
+                self.active_slot = s
+                self._rebuild_slot_buttons()
+                self._rebuild_palette_swatches()
+                self._set_status(f"Brush color: {cid:X} {cname} — ready to paint or fill.")
+                return
+
+        # 2. Unused foreground slot available -> bind color there with ZERO existing pixels changed!
+        used = self._used_fg_slots()
+        for s in fg_slots:
+            if s not in used:
+                self.push_undo_state()
+                for frame in self.project.frames:
+                    while len(frame.color_slots) <= s:
+                        frame.color_slots.append(1)
+                    frame.color_slots[s] = cid
+                self.active_slot = s
+                self._rebuild_slot_buttons()
+                self._rebuild_palette_swatches()
+                self._refresh_all()
+                self._set_status(f"Picked {cid:X} {cname} for painting individual pixels.")
+                return
+
+        # 3. Auto-upgrade mode (hires -> 1px hires_stack; multicolor -> overlay) to unlock extra C64 colors safely!
+        if self.project.mode == "hires":
+            self.push_undo_state()
+            self._upgrade_mode_preserving_pixels("hires_stack")
+            for frame in self.project.frames:
+                while len(frame.color_slots) <= 2:
+                    frame.color_slots.append(1)
+                frame.color_slots[2] = cid
+            self.active_slot = 2
+            self._rebuild_slot_buttons()
+            self._rebuild_palette_swatches()
+            self._refresh_all()
+            is_zx = self.active_source_group is not None and self.active_source_group.format_kind in (
+                "asm_zx_addr_dump",
+                "bin_zx_image",
+            )
+            if is_zx:
+                self._set_status(
+                    f"Picked {cname} — upgraded to 1px Stacked Hi-Res (up to 4 colors; "
+                    f"Export ASM for full C64 colors — ZX 1-bpp Re-Insert saves silhouette)."
+                )
+            else:
+                self._set_status(f"Picked {cname} — upgraded to 1px Stacked Hi-Res (up to 4 colors)!")
+            return
+
+        if self.project.mode == "multicolor":
+            self.push_undo_state()
+            self._upgrade_mode_preserving_pixels("overlay")
+            for frame in self.project.frames:
+                while len(frame.color_slots) <= 4:
+                    frame.color_slots.append(1)
+                frame.color_slots[4] = cid
+            self.active_slot = 4
+            self._rebuild_slot_buttons()
+            self._rebuild_palette_swatches()
+            self._refresh_all()
+            self._set_status(f"Picked {cname} — upgraded to 4-color Overlay!")
+            return
+
+        # 4. Already in overlay with all 4 foreground colors painted: never silently overwrite pixels!
+        self._set_status(
+            "All 4 C64 sprite colors are in use on this sprite. "
+            "Right-click any palette swatch to replace the active color, or erase pixels of an old color."
+        )
+
+    def on_palette_swatch_recolor(self, color_id: int) -> None:
+        """Explicit right-click action: replace the active foreground slot's C64 hardware color."""
+        cid = int(color_id) & 0x0F
+        pal = get_platform_palette("c64")
+        cname = str(pal[cid % len(pal)]["name"])
+        target_slot = self.active_slot
+        if target_slot <= 0:
+            target_slot = 1 if self.project.mode == "hires" else 2
         self.push_undo_state()
-        slot_idx = max(0, self.active_slot)
         for frame in self.project.frames:
-            while len(frame.color_slots) <= slot_idx:
+            while len(frame.color_slots) <= target_slot:
                 frame.color_slots.append(1)
-            frame.color_slots[slot_idx] = color_id
+            frame.color_slots[target_slot] = cid
+        self.active_slot = target_slot
         self._rebuild_slot_buttons()
+        self._rebuild_palette_swatches()
         self._refresh_all()
+        self._set_status(f"Replaced slot color with {cid:X} {cname}.")
 
     # -------------------------------------------------------------------------
     # Canvas Rendering & Mouse Painting
@@ -1734,7 +1997,7 @@ class SpriteStudioWindow:
                 )
 
         # Draw 24x21 meta-sprite tile borders for C64 multi-tile sprites
-        if f.width > 24 or f.height > 21:
+        if f.width >= 48 or f.height >= 42:
             for gx in range(24, f.width, 24):
                 px_x = ox + (gx // f.step_x) * cell_w
                 c.create_line(px_x, oy, px_x, oy + f.height * cell_h, fill="#38BDF8", width=2)
@@ -1751,13 +2014,18 @@ class SpriteStudioWindow:
                 y0 = oy + py * cell_h
                 c.create_rectangle(x0, y0, x0 + cell_w, y0 + cell_h, fill=ov_col, outline="#FFFFFF", width=1)
 
-        # Hover cursor highlight
+        # Hover cursor highlight (matches exact 2px footprint for overlay multicolor slots 1..3)
         if self._hover_pos is not None:
             hx_pos, hy_pos = self._hover_pos
-            lx = hx_pos // f.step_x
-            x0 = ox + lx * cell_w
+            if f.mode == "overlay" and 1 <= self.active_slot <= 3:
+                hx_aligned = (hx_pos // 2) * 2
+                x0 = ox + (hx_aligned // f.step_x) * cell_w
+                w_px = 2 * cell_w
+            else:
+                x0 = ox + (hx_pos // f.step_x) * cell_w
+                w_px = cell_w
             y0 = oy + hy_pos * cell_h
-            c.create_rectangle(x0, y0, x0 + cell_w, y0 + cell_h, outline="#FACC15", width=2)
+            c.create_rectangle(x0, y0, x0 + w_px, y0 + cell_h, outline="#FACC15", width=2)
 
     def _apply_mirrored_pixel(self, x: int, y: int, val: int) -> None:
         f = self.current_frame
@@ -2620,9 +2888,9 @@ class SpriteStudioWindow:
             f"✓ Found {len(self.discovered_groups)} sprite group(s) ({total_frames} total frames){koala_note}. Click any group to load."
             if self.discovered_groups
             else (
-                f"No 64-byte sprites found, but detected Koala screen: {koalas[0].name}."
+                f"No sprites found, but detected Koala screen: {koalas[0].name}."
                 if koalas
-                else "No 64-byte sprites found in current editor/project. Use 'Scan Folder...' to pick a game folder."
+                else "No sprites found in current editor/project. Use 'Scan Folder...' to pick a game folder."
             )
         )
         if self.game_status_lbl is not None and self.game_status_lbl.winfo_exists():
@@ -2861,7 +3129,7 @@ class SpriteStudioWindow:
 
             title_txt = f"{'● ' if is_active else ''}{grp.name}"
             mode_short = "MC" if grp.mode == "multicolor" else "HR"
-            sub_txt = f"{grp.frame_count} frame{'s' if grp.frame_count != 1 else ''} • {mode_short} • {grp.source_label()}"
+            sub_txt = f"{grp.frame_count} frame{'s' if grp.frame_count != 1 else ''} • {mode_short} {grp.width}x{grp.height} • {grp.source_label()}"
 
             lbl_name = ms.label(
                 info,
@@ -2946,6 +3214,19 @@ class SpriteStudioWindow:
         frames = [f.clone() for f in self.project.frames]
         if self.on_reinsert_sprite_group is not None:
             ok, msg = self.on_reinsert_sprite_group(grp, frames)
+        elif grp.format_kind == "bin_zx_image":
+            try:
+                res = reinsert_binary_sprite_group(grp, frames)
+                bin_name = (grp.bin_file_path or grp.file_path).name if (grp.bin_file_path or grp.file_path) else "binary image"
+                suffix = f" ({res.note})" if res.note else ""
+                ok = True
+                msg = (
+                    f"✓ Patched {res.frames_written} frame(s) of '{grp.name}' in "
+                    f"{bin_name} ({res.bytes_changed} byte{'s' if res.bytes_changed != 1 else ''} changed){suffix}."
+                )
+            except Exception as exc:
+                ok = False
+                msg = f"✗ Re-insert failed: {exc}"
         elif grp.file_path is not None and grp.file_path.is_file():
             try:
                 orig_text = grp.file_path.read_bytes().decode("utf-8")

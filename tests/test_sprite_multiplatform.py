@@ -336,3 +336,81 @@ def test_agy_engine_sprite_generation_and_animation_workflow(tmp_path):
     assert "Antigravity (AGY)" in studio.anim_status_lbl.cget("text")
     assert "GEMINI_API_KEY" not in studio.anim_status_lbl.cget("text")
     studio.close()
+
+
+def test_palette_click_picks_individual_paint_color_without_recoloring_sprite(tmp_path):
+    """Left-clicking palette swatches selects a brush color for individual pixels (auto-upgrading mode safely)."""
+    from c64u_studio.c64_studio import C64StudioApp
+
+    root = getattr(tk, "_default_root", None)
+    if root is None:
+        root = tk.Tk()
+    root.withdraw()
+
+    app = C64StudioApp(root=root, skip_boot=True, start_maximized=False)
+    root.update_idletasks()
+    app.action_open_sprite_studio()
+    root.update_idletasks()
+    studio = app._sprite_studio_window
+
+    # Start with a Hi-Res sprite containing White (1) pixels
+    studio._on_mode_change("hires")
+    studio.action_clear_frame()
+    studio.current_frame.color_slots = [0, 1]
+    studio.current_frame.draw_rect(2, 2, 6, 6, 1, filled=True)
+    studio.select_slot(1)
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(3, 3)) == "#ffffff"
+
+    # Left-click Red (2): upgrades to 1px Stacked Hi-Res; existing White pixels stay White!
+    studio.on_palette_swatch_click(2)
+    assert studio.project.mode == "hires_stack"
+    assert studio._active_brush_color_id() == 2
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(3, 3)) == "#ffffff"
+
+    # Paint a SINGLE individual pixel at (10, 10) -> adjacent (11, 10) MUST remain empty (0)!
+    studio.current_frame.set_pixel(10, 10, studio.active_slot)
+    assert studio.current_frame.get_pixel(10, 10) == studio.active_slot
+    assert studio.current_frame.get_pixel(11, 10) == 0
+    studio.current_frame.draw_rect(14, 2, 20, 8, studio.active_slot, filled=False)
+    studio.current_frame.flood_fill(16, 4, studio.active_slot)
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(10, 10)) == "#880000"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(16, 4)) == "#880000"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(3, 3)) == "#ffffff"
+
+    # Pick Yellow (7) -> paint (12, 12); Pick Cyan (3) -> paint (14, 14): all 4 colors coexist at 1px!
+    studio.on_palette_swatch_click(7)
+    assert studio._active_brush_color_id() == 7
+    studio.current_frame.set_pixel(12, 12, studio.active_slot)
+    assert studio.current_frame.get_pixel(13, 12) == 0
+    studio.on_palette_swatch_click(3)
+    assert studio._active_brush_color_id() == 3
+    studio.current_frame.set_pixel(14, 14, studio.active_slot)
+    assert studio.current_frame.get_pixel(15, 14) == 0
+
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(3, 3)) == "#ffffff"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(10, 10)) == "#880000"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(12, 12)) == "#eeee77"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(14, 14)) == "#aaffee"
+
+    # Verify KickAssembler & runnable PRG exports work cleanly for hires_stack (4x 64-byte layers)
+    assert len(studio.current_frame.to_c64_bytes()) == 256
+    ka_code = studio.project.export_code("c64_kickass")
+    assert "$d02a" in ka_code
+    prg_code = studio.project.export_code("c64_runnable_prg_asm")
+    assert "$07fb" in prg_code and "$0f" in prg_code
+
+    # Left-clicking a 5th color (Purple 4) when all 4 layers are used must NOT recolor anything!
+    studio.on_palette_swatch_click(4)
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(3, 3)) == "#ffffff"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(10, 10)) == "#880000"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(12, 12)) == "#eeee77"
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(14, 14)) == "#aaffee"
+    assert "All 4 C64 sprite colors" in studio.status_lbl.cget("text")
+
+    # Explicit right-click swap replaces the active slot color (Cyan -> Purple) and Undo restores it!
+    studio.on_palette_swatch_recolor(4)
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(14, 14)) == "#cc44cc"
+    studio.undo()
+    assert studio.current_frame.pixel_hex(studio.current_frame.get_pixel(14, 14)) == "#aaffee"
+
+    studio.close()

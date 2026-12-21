@@ -10,6 +10,7 @@ animation frames back into the exact source locations without disturbing surroun
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +58,13 @@ class FrameSpanInfo:
     # Preserve sentinel colour bytes (e.g. $FF = faction colour in sprite_tool.py banks)
     raw_color_byte: Optional[int] = None
     loaded_color: Optional[int] = None
+    # Preserve Porter / ZX Spectrum variable-size 1-bpp sprite layout & binary patch info
+    zx_width_bytes: int = 0
+    zx_height_rows: int = 0
+    zx_header_bytes: int = 0
+    zx_header_raw: bytes = b""
+    zx_bottom_up: bool = False
+    bin_file_offset: Optional[int] = None
     # Preserve C array layout & Python ASCII art formatting metadata
     c_is_2d: bool = False
     c_dims_span: Optional[Tuple[int, int]] = None
@@ -76,7 +84,7 @@ class DiscoveredSpriteGroup:
 
     group_id: str
     name: str
-    format_kind: str             # "asm_bank_group", "asm_labeled_frames", "asm_origin_block", "asm_addr_dump", "c_array", "py_ascii_list", "py_ascii_art"
+    format_kind: str             # "asm_bank_group", "asm_labeled_frames", "asm_origin_block", "asm_addr_dump", "asm_zx_addr_dump", "bin_zx_image", "c_array", "py_ascii_list", "py_ascii_art"
     source_kind: str             # "editor_buffer" or "file"
     file_path: Optional[Path]
     mode: str                    # "multicolor" or "hires"
@@ -92,6 +100,7 @@ class DiscoveredSpriteGroup:
     line_number: int = 1
     source_snapshot: str = ""
     origin_address: Optional[int] = None
+    bin_file_path: Optional[Path] = None
     # Optional metadata for sprite_tool.py bank files (sprites.asm)
     bank_const_name: Optional[str] = None
     bank_start_index: int = 0
@@ -103,6 +112,10 @@ class DiscoveredSpriteGroup:
         return len(self.frames)
 
     def source_label(self) -> str:
+        if self.format_kind == "bin_zx_image" and self.bin_file_path is not None:
+            if self.origin_address is not None:
+                return f"{self.bin_file_path.name} (${self.origin_address:04X})"
+            return self.bin_file_path.name
         if self.source_kind == "editor_buffer":
             return f"Active Editor (L{self.line_number})"
         if self.file_path is not None:
@@ -161,6 +174,60 @@ def decode_c64_64bytes(
                     if b & (1 << (7 - bit)):
                         frame.set_pixel(bi * 8 + bit, y, 1)
     return frame
+
+
+def decode_zx_1bpp(
+    raw: bytes,
+    *,
+    width_bytes: int,
+    height: int,
+    bottom_up: bool = False,
+    color: int = 1,
+    bg_color: int = 0,
+    name: str = "frame_0",
+) -> MultiPlatformSpriteFrame:
+    """Decode variable-size 1-bpp ZX Spectrum linear bitmap sprite bytes into a `MultiPlatformSpriteFrame`."""
+    w_px = width_bytes * 8
+    expected = width_bytes * height
+    data = bytes(raw[:expected]) + bytes(max(0, expected - len(raw)))
+    frame = MultiPlatformSpriteFrame(
+        platform="c64",
+        mode="hires",
+        width=w_px,
+        height=height,
+        name=name,
+        color_slots=[bg_color & 0x0F, color & 0x0F],
+    )
+    for row_idx in range(height):
+        src_row = (height - 1 - row_idx) if bottom_up else row_idx
+        row_off = src_row * width_bytes
+        for bi in range(width_bytes):
+            b = data[row_off + bi]
+            for bit in range(8):
+                if b & (1 << (7 - bit)):
+                    frame.set_pixel(bi * 8 + bit, row_idx, 1)
+    return frame
+
+
+def encode_zx_1bpp(
+    frame: MultiPlatformSpriteFrame,
+    *,
+    width_bytes: int,
+    height: int,
+    bottom_up: bool = False,
+) -> bytes:
+    """Encode a `MultiPlatformSpriteFrame` back into exact `width_bytes * height` 1-bpp ZX Spectrum bytes."""
+    out = bytearray(width_bytes * height)
+    for row_idx in range(height):
+        dst_row = (height - 1 - row_idx) if bottom_up else row_idx
+        row_off = dst_row * width_bytes
+        for bi in range(width_bytes):
+            b = 0
+            for bit in range(8):
+                if frame.get_pixel(bi * 8 + bit, row_idx) > 0:
+                    b |= 1 << (7 - bit)
+            out[row_off + bi] = b
+    return bytes(out)
 
 
 def _parse_asm_byte_token(tok: str) -> Optional[int]:
@@ -267,6 +334,7 @@ def _extract_vic_register_hints(text: str) -> Dict[str, Any]:
     (e.g. `lda #$00` -> `sta $d020` -> `sta $d021`).
     """
     regs: Dict[str, Optional[int]] = {
+        "d011": None,
         "d018": None,
         "d01c": None,
         "d020": None,
@@ -760,6 +828,7 @@ def _scan_addr_comment_dump(
     source_kind: str,
     file_path: Optional[Path],
     excluded_ranges: Sequence[Tuple[int, int]] = (),
+    excluded_addr_ranges: Sequence[Tuple[int, int]] = (),
 ) -> List[DiscoveredSpriteGroup]:
     """
     Scan decompiled / address-tagged `.byte $xx, ... // $XXXX` memory dumps for 64-byte aligned
@@ -775,6 +844,12 @@ def _scan_addr_comment_dump(
     vic_info = _extract_vic_register_hints(text)
     regs = vic_info["regs"]
     explicit_ptrs: set[int] = vic_info["explicit_spr_ptrs"]
+
+    # Skip active VIC-II bitmap screen RAM (e.g. $2000-$3FFF when $D011 bit 5 = BMM is set)
+    bitmap_range: Optional[Tuple[int, int]] = None
+    if regs["d011"] is not None and (regs["d011"] & 0x20):
+        bbase = 0x2000 if (regs["d018"] is None or (regs["d018"] & 0x08)) else 0x0000
+        bitmap_range = (bbase, bbase + 0x2000)
 
     # Detect custom charset window from $D018 (bits 1-3 * $0800 in VIC bank 0)
     charset_range: Optional[Tuple[int, int]] = None
@@ -796,6 +871,10 @@ def _scan_addr_comment_dump(
     max_addr = (max(addr_map) // 64) * 64
 
     for addr in range(min_addr, max_addr + 1, 64):
+        if bitmap_range is not None and bitmap_range[0] <= addr < bitmap_range[1]:
+            continue
+        if excluded_addr_ranges and any(lo <= addr < hi for lo, hi in excluded_addr_ranges):
+            continue
         if charset_range is not None and charset_range[0] <= addr < charset_range[1]:
             continue
         if not all((addr + k) in addr_map for k in range(64)):
@@ -1122,6 +1201,573 @@ def _scan_asm_origin_blocks(
     return groups
 
 
+# =============================================================================
+# 1b. Porter / ZX Spectrum Variable-Size 1-bpp Sprite Auto-Finder
+# =============================================================================
+
+_IMPORT_BIN_RE = re.compile(
+    r'^[ \t]*\.import[ \t]+binary[ \t]+"([^"]+)"'
+    r'(?:[ \t]*,[ \t]*(?:\$([0-9a-fA-F]+)|(\d+)))?'
+    r'(?:[ \t]*,[ \t]*(?:\$([0-9a-fA-F]+)|(\d+)))?',
+    re.IGNORECASE,
+)
+_IMPORT_SRC_RE = re.compile(
+    r'^[ \t]*(?:#import|\.import[ \t]+source)[ \t]+"([^"]+)"',
+    re.IGNORECASE,
+)
+
+
+def _load_porter_graphics_assets(file_path: Optional[Path]) -> Optional[Dict[str, Any]]:
+    """Load Porter's `native_rewrite/assets/graphics_assets.json` beside `file_path` if present."""
+    if file_path is None:
+        return None
+    candidates = [
+        file_path.parent / "native_rewrite" / "assets" / "graphics_assets.json",
+        file_path.parent.parent / "native_rewrite" / "assets" / "graphics_assets.json",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def _group_zx_sprite_records(records: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Partition extracted ZX sprite records into contiguous runs sub-grouped by identical canvas shape."""
+    if not records:
+        return []
+    ordered = sorted(records, key=lambda r: r["addr"])
+
+    # 1. Partition into contiguous address runs (gap <= 64 bytes)
+    runs: List[List[Dict[str, Any]]] = [[ordered[0]]]
+    for rec in ordered[1:]:
+        prev = runs[-1][-1]
+        prev_end = prev["addr"] + prev["header_bytes"] + prev["width_bytes"] * prev["height_rows"]
+        if rec["addr"] - prev_end <= 64:
+            runs[-1].append(rec)
+        else:
+            runs.append([rec])
+
+    # 2. Sub-group each run by exact (width_bytes, height_rows, header_bytes, bottom_up)
+    groups: List[List[Dict[str, Any]]] = []
+    for run in runs:
+        by_shape: Dict[Tuple[int, int, int, bool], List[Dict[str, Any]]] = {}
+        for rec in run:
+            key = (rec["width_bytes"], rec["height_rows"], rec["header_bytes"], rec["bottom_up"])
+            by_shape.setdefault(key, []).append(rec)
+        for shape_list in by_shape.values():
+            shape_list.sort(key=lambda r: r["addr"])
+            groups.append(shape_list)
+
+    groups.sort(key=lambda g: g[0]["addr"])
+    return groups
+
+
+def _extract_zx_sprites_from_memory(
+    mem: Dict[int, int],
+    *,
+    base_addr: int,
+    end_addr: int,
+    graphics_assets: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Discover 1-bpp ZX Spectrum sprites inside a contiguous Porter memory image `[base_addr, end_addr)`.
+
+    Patterns detected:
+      - Pattern A: 3-byte header `[x_off, width_bytes (1..4), height_rows (6..32)]` (bottom-up rows,
+        Ultimate Play The Game / Jetpac format), seeded by internal 16-bit pointer tables / references
+        and expanded along contiguous record chains.
+      - Pattern B: 1-byte height header `[height_rows (6..24)]` with fixed `width_bytes=2` (top-down),
+        requiring contiguous chains of length >= 3 with >= 3 pointer-referenced entries.
+      - Pattern C: Optional `graphics_assets.json` fixed-shape fallback for headerless sprite tables.
+    """
+    if end_addr - base_addr < 256:
+        return []
+
+    # Build 16-bit little-endian pointer reference map across the image
+    ptr_refs: Dict[int, List[int]] = {}
+    for a in range(base_addr, end_addr - 1):
+        lo = mem.get(a)
+        hi = mem.get(a + 1)
+        if lo is None or hi is None:
+            continue
+        tgt = lo | (hi << 8)
+        if base_addr <= tgt < end_addr:
+            ptr_refs.setdefault(tgt, []).append(a)
+
+    claimed: set[int] = set()
+    records: List[Dict[str, Any]] = []
+
+    def _range_available(a0: int, a1: int) -> bool:
+        return all((a not in claimed) and (a in mem) for a in range(a0, a1))
+
+    def _is_valid_hdr3(addr: int) -> bool:
+        if addr + 3 >= end_addr or addr < base_addr:
+            return False
+        if addr not in mem or (addr + 1) not in mem or (addr + 2) not in mem:
+            return False
+        xoff = mem[addr]
+        w = mem[addr + 1]
+        h = mem[addr + 2]
+        if xoff not in (0x00, 0x04, 0x08, 0xF8, 0xFC):
+            return False
+        if not (1 <= w <= 4 and 6 <= h <= 32):
+            return False
+        payload_len = w * h
+        if addr + 3 + payload_len > end_addr:
+            return False
+        set_bits = 0
+        distinct: set[int] = set()
+        for a in range(addr + 3, addr + 3 + payload_len):
+            b = mem.get(a)
+            if b is None:
+                return False
+            set_bits += b.bit_count()
+            distinct.add(b)
+        bit_density = set_bits / (payload_len * 8)
+        return 0.08 <= bit_density <= 0.88 and len(distinct) >= 3
+
+    def _claim_record(addr: int, hdr: int, w: int, h: int, bottom_up: bool) -> None:
+        end = addr + hdr + w * h
+        for a in range(addr, end):
+            claimed.add(a)
+        hdr_raw = bytes(mem[addr + k] for k in range(hdr))
+        payload = bytes(mem[addr + hdr + k] for k in range(w * h))
+        records.append(
+            {
+                "addr": addr,
+                "header_bytes": hdr,
+                "header_raw": hdr_raw,
+                "width_bytes": w,
+                "height_rows": h,
+                "bottom_up": bottom_up,
+                "payload": payload,
+            }
+        )
+
+    def _next_after_zero_pad(pos: int) -> int:
+        p = pos
+        steps = 0
+        while p < end_addr and steps < 4 and mem.get(p) == 0:
+            p += 1
+            steps += 1
+        return p
+
+    # --- Pattern A: 3-byte headered ZX sprites (`[xoff, w, h]`, bottom-up) ---
+    hdr3_seeds = [t for t in sorted(ptr_refs) if _is_valid_hdr3(t)]
+    seed_ends: set[int] = set()
+    for s in hdr3_seeds:
+        s_end = s + 3 + mem[s + 1] * mem[s + 2]
+        seed_ends.add(s_end)
+        seed_ends.add(_next_after_zero_pad(s_end))
+
+    confirmed_hdr3: List[int] = []
+    for addr in hdr3_seeds:
+        w, h = mem[addr + 1], mem[addr + 2]
+        nxt_addr = addr + 3 + w * h
+        nxt_padded = _next_after_zero_pad(nxt_addr)
+        # Confirm by: (1) pointer-table neighbor, (2) forward chain (allowing <=4 zero-pad bytes),
+        # (3) backward chain, or (4) >=2 Z80 `LD DE/HL, nn` immediate pointer loads
+        in_ptr_table = False
+        for ref in ptr_refs.get(addr, ()):
+            for nbr_ref in (ref - 2, ref + 2):
+                lo = mem.get(nbr_ref)
+                hi = mem.get(nbr_ref + 1)
+                if lo is not None and hi is not None:
+                    nbr_tgt = lo | (hi << 8)
+                    if nbr_tgt != addr and _is_valid_hdr3(nbr_tgt):
+                        in_ptr_table = True
+                        break
+            if in_ptr_table:
+                break
+        z80_ld_refs = sum(1 for ref in ptr_refs.get(addr, ()) if mem.get(ref - 1) in (0x11, 0x21)) >= 2
+        if in_ptr_table or _is_valid_hdr3(nxt_addr) or _is_valid_hdr3(nxt_padded) or (addr in seed_ends) or z80_ld_refs:
+            confirmed_hdr3.append(addr)
+
+    for seed in sorted(confirmed_hdr3):
+        cur = seed
+        while _is_valid_hdr3(cur):
+            w, h = mem[cur + 1], mem[cur + 2]
+            end = cur + 3 + w * h
+            if not _range_available(cur, end):
+                break
+            _claim_record(cur, 3, w, h, True)
+            cur = end if _is_valid_hdr3(end) else _next_after_zero_pad(end)
+
+    # --- Pattern B: 1-byte height-headered ZX sprites (`[h]`, fixed `w=2`, top-down) ---
+    def _is_valid_hdr1(addr: int) -> bool:
+        if addr < base_addr or addr + 1 >= end_addr or addr in claimed:
+            return False
+        h = mem.get(addr)
+        if h is None or not (6 <= h <= 24):
+            return False
+        payload_len = 2 * h
+        if addr + 1 + payload_len > end_addr:
+            return False
+        set_bits = 0
+        distinct: set[int] = set()
+        for a in range(addr + 1, addr + 1 + payload_len):
+            if a in claimed:
+                return False
+            b = mem.get(a)
+            if b is None:
+                return False
+            set_bits += b.bit_count()
+            distinct.add(b)
+        bit_density = set_bits / (payload_len * 8)
+        return 0.10 <= bit_density <= 0.90 and len(distinct) >= 4
+
+    # Try chaining from unclaimed pointer-referenced addresses
+    hdr1_starts = sorted(t for t in ptr_refs if _is_valid_hdr1(t))
+    seen_chain_starts: set[int] = set()
+    for start in hdr1_starts:
+        if start in claimed or start in seen_chain_starts:
+            continue
+        chain: List[Tuple[int, int]] = []
+        cur = start
+        local_used: set[int] = set()
+        while _is_valid_hdr1(cur) and cur not in local_used:
+            h = mem[cur]
+            end = cur + 1 + 2 * h
+            if any(a in local_used for a in range(cur, end)):
+                break
+            chain.append((cur, h))
+            for a in range(cur, end):
+                local_used.add(a)
+            cur = end
+        ptr_hits = sum(1 for a, _h in chain if a in ptr_refs)
+        if len(chain) >= 3 and ptr_hits >= 3:
+            for a, h in chain:
+                if _range_available(a, a + 1 + 2 * h):
+                    _claim_record(a, 1, 2, h, False)
+                    seen_chain_starts.add(a)
+
+    # --- Pattern C: Optional `graphics_assets.json` fixed-shape fallback ---
+    if isinstance(graphics_assets, dict):
+        spr_entries = graphics_assets.get("sprites")
+        if isinstance(spr_entries, list):
+            for entry in spr_entries:
+                if not isinstance(entry, dict):
+                    continue
+                shape = entry.get("shape")
+                sources = entry.get("sources")
+                if not (isinstance(shape, list) and len(shape) == 2 and isinstance(sources, list)):
+                    continue
+                try:
+                    w, h = int(shape[0]), int(shape[1])
+                except (TypeError, ValueError):
+                    continue
+                if not (1 <= w <= 4 and 6 <= h <= 32):
+                    continue
+                payload_len = w * h
+                for pair in sources:
+                    if not (isinstance(pair, list) and len(pair) == 2):
+                        continue
+                    try:
+                        s_addr = int(str(pair[0]).lstrip("$"), 16)
+                        e_addr = int(str(pair[1]).lstrip("$"), 16)
+                    except ValueError:
+                        continue
+                    if (e_addr - s_addr + 1) >= payload_len and base_addr <= s_addr and e_addr < end_addr:
+                        cur = s_addr
+                        while cur + payload_len <= e_addr + 1:
+                            if _range_available(cur, cur + payload_len):
+                                _claim_record(cur, 0, w, h, False)
+                            cur += payload_len
+
+    records.sort(key=lambda r: r["addr"])
+    return records
+
+
+def _format_zx_group_name(recs: List[Dict[str, Any]]) -> str:
+    first_addr = recs[0]["addr"]
+    last_addr = recs[-1]["addr"]
+    w_px = recs[0]["width_bytes"] * 8
+    h_px = recs[0]["height_rows"]
+    if len(recs) > 1:
+        return f"ZX Sprites ${first_addr:04X}-${last_addr:04X} ({w_px}x{h_px})"
+    return f"ZX Sprite ${first_addr:04X} ({w_px}x{h_px})"
+
+
+def _scan_porter_zx_addr_dump(
+    text: str,
+    *,
+    source_kind: str,
+    file_path: Optional[Path],
+    excluded_ranges: Sequence[Tuple[int, int]] = (),
+) -> Tuple[List[DiscoveredSpriteGroup], List[Tuple[int, int]]]:
+    """
+    Detect Porter-exported ZX Spectrum sprite tables in decompiled/inlined `.byte ... // $XXXX` ASM
+    (such as `jetpac.asm`), keeping header bytes untouched and recording exact per-byte payload spans.
+    """
+    addr_map, use_upper_hex = _parse_addr_comment_map(text, excluded_ranges=excluded_ranges)
+    if len(addr_map) < 2048:
+        return [], []
+
+    # Find contiguous RAM data regions starting near $5800 or >= 4096 bytes overlapping $5800-$80FF
+    addrs = sorted(addr_map)
+    runs: List[Tuple[int, int]] = []
+    s = e = addrs[0]
+    for a in addrs[1:]:
+        if a == e + 1:
+            e = a
+        else:
+            runs.append((s, e + 1))
+            s = e = a
+    runs.append((s, e + 1))
+
+    candidate_runs = [
+        (rs, re_)
+        for rs, re_ in runs
+        if (re_ - rs) >= 2048 and ((0x5700 <= rs <= 0x5900) or ((re_ - rs) >= 4096 and rs < 0x8100 and re_ > 0x5800))
+    ]
+    if not candidate_runs:
+        return [], []
+
+    graphics_assets = _load_porter_graphics_assets(file_path)
+    groups: List[DiscoveredSpriteGroup] = []
+    covered_addr_ranges: List[Tuple[int, int]] = []
+
+    for rs, re_ in candidate_runs:
+        mem = {a: addr_map[a][0] for a in range(rs, re_)}
+        recs = _extract_zx_sprites_from_memory(mem, base_addr=rs, end_addr=re_, graphics_assets=graphics_assets)
+        if not recs:
+            continue
+        covered_addr_ranges.append((rs, re_))
+        for grp_recs in _group_zx_sprite_records(recs):
+            w_bytes = grp_recs[0]["width_bytes"]
+            h_rows = grp_recs[0]["height_rows"]
+            frames: List[MultiPlatformSpriteFrame] = []
+            spans: List[FrameSpanInfo] = []
+            for rec in grp_recs:
+                addr = rec["addr"]
+                hdr = rec["header_bytes"]
+                payload = rec["payload"]
+                payload_addr = addr + hdr
+                b_spans = [
+                    (addr_map[payload_addr + k][1], addr_map[payload_addr + k][2], use_upper_hex)
+                    for k in range(len(payload))
+                ]
+                f_start = b_spans[0][0]
+                f_end = b_spans[-1][1]
+                lbl = f"${addr:04X} ({w_bytes * 8}x{h_rows})"
+                frames.append(
+                    decode_zx_1bpp(
+                        payload,
+                        width_bytes=w_bytes,
+                        height=h_rows,
+                        bottom_up=rec["bottom_up"],
+                        color=1,
+                        bg_color=0,
+                        name=lbl,
+                    )
+                )
+                spans.append(
+                    FrameSpanInfo(
+                        label=lbl,
+                        start_offset=f_start,
+                        end_offset=f_end,
+                        data_start_offset=f_start,
+                        data_end_offset=f_end,
+                        raw_bytes=payload,
+                        color=1,
+                        multicolor=False,
+                        byte_spans=b_spans,
+                        base_address=addr,
+                        zx_width_bytes=w_bytes,
+                        zx_height_rows=h_rows,
+                        zx_header_bytes=hdr,
+                        zx_header_raw=rec["header_raw"],
+                        zx_bottom_up=rec["bottom_up"],
+                    )
+                )
+
+            first_addr = grp_recs[0]["addr"]
+            last_addr = grp_recs[-1]["addr"]
+            groups.append(
+                DiscoveredSpriteGroup(
+                    group_id=f"zxdump:{first_addr:04X}:{last_addr:04X}:{w_bytes * 8}x{h_rows}",
+                    name=_format_zx_group_name(grp_recs),
+                    format_kind="asm_zx_addr_dump",
+                    source_kind=source_kind,
+                    file_path=file_path,
+                    mode="hires",
+                    width=w_bytes * 8,
+                    height=h_rows,
+                    mc1=0,
+                    mc2=1,
+                    bg_color=0,
+                    frames=frames,
+                    frame_spans=spans,
+                    group_start_offset=spans[0].start_offset,
+                    group_end_offset=spans[-1].end_offset,
+                    line_number=_line_number_at(text, spans[0].start_offset),
+                    source_snapshot=text[spans[0].start_offset : spans[-1].end_offset],
+                    origin_address=first_addr,
+                )
+            )
+
+    return groups, covered_addr_ranges
+
+
+def _parse_int_or_hex(hex_grp: Optional[str], dec_grp: Optional[str]) -> Optional[int]:
+    if hex_grp is not None:
+        return int(hex_grp, 16)
+    if dec_grp is not None:
+        return int(dec_grp, 10)
+    return None
+
+
+def _scan_porter_zx_binary_imports(
+    text: str,
+    *,
+    file_path: Optional[Path],
+) -> List[DiscoveredSpriteGroup]:
+    """
+    Discover Porter ZX Spectrum sprites inside `.import binary "game.image.bin", offset, len`
+    files referenced by KickAssembler `.asm` sources (following `#import` / `.import source`).
+    """
+    if file_path is None:
+        return []
+    base_dir = file_path.resolve().parent
+    graphics_assets = _load_porter_graphics_assets(file_path)
+
+    queue: List[Tuple[str, Path]] = [(text, file_path.resolve())]
+    visited_asm: set[Path] = {file_path.resolve()}
+    seen_bins: set[Tuple[Path, int, int]] = set()
+    groups: List[DiscoveredSpriteGroup] = []
+
+    while queue:
+        cur_text, cur_path = queue.pop(0)
+        cur_dir = cur_path.parent
+        cur_origin: Optional[int] = None
+        for raw_ln in cur_text.splitlines():
+            code = _strip_asm_comment(raw_ln)
+            om = _ORIGIN_LINE_RE.match(raw_ln.rstrip("\r\n"))
+            if om:
+                cur_origin = int(om.group(1), 16)
+                continue
+
+            sm = _IMPORT_SRC_RE.match(code)
+            if sm:
+                rel_asm = sm.group(1).strip()
+                cand_asm = (cur_dir / rel_asm).resolve()
+                if not cand_asm.is_file():
+                    cand_asm = (base_dir / rel_asm).resolve()
+                if cand_asm.is_file() and cand_asm not in visited_asm:
+                    visited_asm.add(cand_asm)
+                    try:
+                        sub_txt = cand_asm.read_bytes().decode("utf-8", errors="ignore")
+                    except OSError:
+                        continue
+                    queue.append((sub_txt, cand_asm))
+                continue
+
+            bm = _IMPORT_BIN_RE.match(code)
+            if bm and cur_origin is not None and cur_origin >= 0x4000:
+                rel_bin = bm.group(1).strip()
+                cand_bin = (cur_dir / rel_bin).resolve()
+                if not cand_bin.is_file():
+                    cand_bin = (base_dir / rel_bin).resolve()
+                if not cand_bin.is_file():
+                    continue
+                f_off = _parse_int_or_hex(bm.group(2), bm.group(3)) or 0
+                f_len = _parse_int_or_hex(bm.group(4), bm.group(5))
+                try:
+                    full_data = cand_bin.read_bytes()
+                except OSError:
+                    continue
+                if f_len is None:
+                    f_len = max(0, len(full_data) - f_off)
+                if f_len < 2048 or f_off + f_len > len(full_data):
+                    continue
+                key = (cand_bin, f_off, cur_origin)
+                if key in seen_bins:
+                    continue
+                seen_bins.add(key)
+
+                slice_data = full_data[f_off : f_off + f_len]
+                mem = {cur_origin + i: b for i, b in enumerate(slice_data)}
+                recs = _extract_zx_sprites_from_memory(
+                    mem,
+                    base_addr=cur_origin,
+                    end_addr=cur_origin + f_len,
+                    graphics_assets=graphics_assets,
+                )
+                for grp_recs in _group_zx_sprite_records(recs):
+                    w_bytes = grp_recs[0]["width_bytes"]
+                    h_rows = grp_recs[0]["height_rows"]
+                    frames: List[MultiPlatformSpriteFrame] = []
+                    spans: List[FrameSpanInfo] = []
+                    for rec in grp_recs:
+                        addr = rec["addr"]
+                        hdr = rec["header_bytes"]
+                        payload = rec["payload"]
+                        bin_off = f_off + (addr - cur_origin) + hdr
+                        lbl = f"${addr:04X} ({w_bytes * 8}x{h_rows})"
+                        frames.append(
+                            decode_zx_1bpp(
+                                payload,
+                                width_bytes=w_bytes,
+                                height=h_rows,
+                                bottom_up=rec["bottom_up"],
+                                color=1,
+                                bg_color=0,
+                                name=lbl,
+                            )
+                        )
+                        spans.append(
+                            FrameSpanInfo(
+                                label=lbl,
+                                start_offset=bin_off,
+                                end_offset=bin_off + len(payload),
+                                data_start_offset=bin_off,
+                                data_end_offset=bin_off + len(payload),
+                                raw_bytes=payload,
+                                color=1,
+                                multicolor=False,
+                                base_address=addr,
+                                zx_width_bytes=w_bytes,
+                                zx_height_rows=h_rows,
+                                zx_header_bytes=hdr,
+                                zx_header_raw=rec["header_raw"],
+                                zx_bottom_up=rec["bottom_up"],
+                                bin_file_offset=bin_off,
+                            )
+                        )
+                    first_addr = grp_recs[0]["addr"]
+                    last_addr = grp_recs[-1]["addr"]
+                    groups.append(
+                        DiscoveredSpriteGroup(
+                            group_id=f"zxbin:{cand_bin.name}:{first_addr:04X}:{last_addr:04X}:{w_bytes * 8}x{h_rows}",
+                            name=_format_zx_group_name(grp_recs),
+                            format_kind="bin_zx_image",
+                            source_kind="file",
+                            file_path=cand_bin,
+                            bin_file_path=cand_bin,
+                            mode="hires",
+                            width=w_bytes * 8,
+                            height=h_rows,
+                            mc1=0,
+                            mc2=1,
+                            bg_color=0,
+                            frames=frames,
+                            frame_spans=spans,
+                            group_start_offset=spans[0].start_offset,
+                            group_end_offset=spans[-1].end_offset,
+                            line_number=1,
+                            source_snapshot="",
+                            origin_address=first_addr,
+                        )
+                    )
+
+    return groups
+
+
 def scan_asm_sprites(
     text: str,
     *,
@@ -1317,12 +1963,26 @@ def scan_asm_sprites(
         groups.extend(origin_groups)
         covered.extend((g.group_start_offset, g.group_end_offset) for g in origin_groups)
 
+    # Discover Porter / ZX Spectrum sprites (inlined address dump & imported binary image)
+    zx_groups, zx_covered_addrs = _scan_porter_zx_addr_dump(
+        text,
+        source_kind=source_kind,
+        file_path=file_path,
+        excluded_ranges=covered,
+    )
+    if zx_groups:
+        groups.extend(zx_groups)
+    bin_zx_groups = _scan_porter_zx_binary_imports(text, file_path=file_path)
+    if bin_zx_groups:
+        groups.extend(bin_zx_groups)
+
     # Also discover any unlabeled 64-byte sprites inside decompiled `.byte ... // $XXXX` memory dumps
     dump_groups = _scan_addr_comment_dump(
         text,
         source_kind=source_kind,
         file_path=file_path,
         excluded_ranges=covered,
+        excluded_addr_ranges=zx_covered_addrs,
     )
     if dump_groups:
         groups.extend(dump_groups)
@@ -1706,15 +2366,23 @@ def scan_game_sprites(
     results: List[DiscoveredSpriteGroup] = []
     seen_files: set[Path] = set()
 
+    has_editor_zx_dump = False
+    editor_imported_asm: set[Path] = set()
     if editor_text and editor_text.strip():
-        results.extend(
-            scan_text_for_sprites(
-                editor_text,
-                lang_hint=editor_lang,
-                source_kind="editor_buffer",
-                file_path=loaded_file,
-            )
+        ed_groups = scan_text_for_sprites(
+            editor_text,
+            lang_hint=editor_lang,
+            source_kind="editor_buffer",
+            file_path=loaded_file,
         )
+        results.extend(ed_groups)
+        has_editor_zx_dump = any(g.format_kind == "asm_zx_addr_dump" for g in ed_groups)
+        if loaded_file is not None:
+            base_d = loaded_file.resolve().parent
+            for raw_ln in editor_text.splitlines():
+                sm = _IMPORT_SRC_RE.match(_strip_asm_comment(raw_ln))
+                if sm:
+                    editor_imported_asm.add((base_d / sm.group(1).strip()).resolve())
         if loaded_file is not None and loaded_file.is_file():
             seen_files.add(loaded_file.resolve())
 
@@ -1760,6 +2428,16 @@ def scan_game_sprites(
         )
 
         for cand in candidates:
+            # Skip unimported Porter helper/override/segments ASM when active editor already
+            # holds the self-contained decompiled ZX sprite dump (avoids duplicate `game.image.bin` hits).
+            if has_editor_zx_dump and cand.suffix.lower() in (".asm", ".s") and cand not in editor_imported_asm:
+                low_parts = {part.lower() for part in cand.parts}
+                if (
+                    cand.name.lower() == "game.segments.asm"
+                    or "overrides" in low_parts
+                    or "native_rewrite" in low_parts
+                ):
+                    continue
             seen_files.add(cand)
             try:
                 txt = cand.read_bytes().decode("utf-8", errors="ignore")
@@ -1803,10 +2481,25 @@ def _count_changed_bytes(
     n_old = len(old_spans)
     changed = 0
     for i in range(min(n_old, n_new)):
-        a = old_spans[i].raw_bytes[:64]
-        b = updated_frames[i].to_c64_bytes()[:64]
-        changed += sum(1 for x, y in zip(a, b) if x != y)
-    changed += abs(n_new - n_old) * 64
+        sp = old_spans[i]
+        if sp.zx_width_bytes > 0 and sp.zx_height_rows > 0:
+            a = sp.raw_bytes
+            b = encode_zx_1bpp(
+                updated_frames[i],
+                width_bytes=sp.zx_width_bytes,
+                height=sp.zx_height_rows,
+                bottom_up=sp.zx_bottom_up,
+            )
+            changed += sum(1 for x, y in zip(a, b) if x != y)
+        else:
+            a = sp.raw_bytes[:64]
+            b = updated_frames[i].to_c64_bytes()[:64]
+            changed += sum(1 for x, y in zip(a, b) if x != y)
+    for i in range(n_old, n_new):
+        changed += 64
+    for i in range(n_new, n_old):
+        sp = old_spans[i]
+        changed += (sp.zx_width_bytes * sp.zx_height_rows) if (sp.zx_width_bytes > 0 and sp.zx_height_rows > 0) else 64
     return changed
 
 
@@ -1832,6 +2525,12 @@ def _shift_group_offsets(group: DiscoveredSpriteGroup, delta: int, text: str) ->
                 base_address=sp.base_address,
                 raw_color_byte=sp.raw_color_byte,
                 loaded_color=sp.loaded_color,
+                zx_width_bytes=sp.zx_width_bytes,
+                zx_height_rows=sp.zx_height_rows,
+                zx_header_bytes=sp.zx_header_bytes,
+                zx_header_raw=sp.zx_header_raw,
+                zx_bottom_up=sp.zx_bottom_up,
+                bin_file_offset=sp.bin_file_offset,
                 c_is_2d=sp.c_is_2d,
                 c_dims_span=(sp.c_dims_span[0] + delta, sp.c_dims_span[1] + delta) if sp.c_dims_span else None,
                 c_dims_text=sp.c_dims_text,
@@ -1865,6 +2564,7 @@ def _shift_group_offsets(group: DiscoveredSpriteGroup, delta: int, text: str) ->
         line_number=_line_number_at(text, new_start),
         source_snapshot=text[new_start:new_end],
         origin_address=group.origin_address,
+        bin_file_path=group.bin_file_path,
         bank_const_name=group.bank_const_name,
         bank_start_index=group.bank_start_index,
         bank_colours_span=group.bank_colours_span,
@@ -1881,6 +2581,20 @@ def _cached_group_matches_source(source_text: str, group: DiscoveredSpriteGroup)
     if group.format_kind == "asm_addr_dump":
         for sp in group.frame_spans:
             if len(sp.byte_spans) != 64:
+                return False
+            for bi, (ts, te, _u) in enumerate(sp.byte_spans):
+                if not (0 <= ts < te <= n):
+                    return False
+                if _parse_asm_byte_token(source_text[ts:te]) != sp.raw_bytes[bi]:
+                    return False
+        if group.source_snapshot:
+            return source_text[group.group_start_offset : group.group_end_offset] == group.source_snapshot
+        return True
+
+    if group.format_kind == "asm_zx_addr_dump":
+        for sp in group.frame_spans:
+            expected_len = sp.zx_width_bytes * sp.zx_height_rows
+            if expected_len <= 0 or len(sp.byte_spans) != expected_len:
                 return False
             for bi, (ts, te, _u) in enumerate(sp.byte_spans):
                 if not (0 <= ts < te <= n):
@@ -1957,6 +2671,73 @@ def _resolve_live_group_in_source(
             group_end_offset=new_end,
             line_number=_line_number_at(source_text, new_start),
             source_snapshot=source_text[new_start:new_end],
+        )
+        return live_grp, True
+
+    # 1b. Address-tagged Porter ZX sprite dump: relocate by exact RAM `base_address` and verify header bytes!
+    if group.format_kind == "asm_zx_addr_dump":
+        addr_map, use_upper = _parse_addr_comment_map(source_text)
+        reloc_spans = []
+        for sp in group.frame_spans:
+            if sp.base_address is None:
+                raise ValueError(f"Cannot relocate ZX sprite '{sp.label}' without base_address.")
+            addr = sp.base_address
+            hdr = sp.zx_header_bytes
+            payload_len = sp.zx_width_bytes * sp.zx_height_rows
+            if payload_len <= 0:
+                raise ValueError(f"Cannot relocate ZX sprite '{sp.label}': invalid dimensions.")
+            if not all((addr + k) in addr_map for k in range(hdr + payload_len)):
+                raise ValueError(
+                    f"Could not locate ZX sprite ${addr:04X} in current source — its `.byte ... // $XXXX` block may have been removed."
+                )
+            live_hdr = bytes(addr_map[addr + k][0] for k in range(hdr))
+            if hdr > 0 and live_hdr != sp.zx_header_raw:
+                raise ValueError(
+                    f"ZX sprite ${addr:04X} header bytes changed (expected {sp.zx_header_raw.hex()}, got {live_hdr.hex()}) — aborting re-insert for safety."
+                )
+            p_addr = addr + hdr
+            b_spans = [(addr_map[p_addr + k][1], addr_map[p_addr + k][2], use_upper) for k in range(payload_len)]
+            live_raw = bytes(addr_map[p_addr + k][0] for k in range(payload_len))
+            reloc_spans.append(
+                FrameSpanInfo(
+                    label=sp.label,
+                    start_offset=b_spans[0][0],
+                    end_offset=b_spans[-1][1],
+                    data_start_offset=b_spans[0][0],
+                    data_end_offset=b_spans[-1][1],
+                    raw_bytes=live_raw,
+                    color=sp.color,
+                    multicolor=False,
+                    byte_spans=b_spans,
+                    base_address=addr,
+                    zx_width_bytes=sp.zx_width_bytes,
+                    zx_height_rows=sp.zx_height_rows,
+                    zx_header_bytes=hdr,
+                    zx_header_raw=live_hdr,
+                    zx_bottom_up=sp.zx_bottom_up,
+                )
+            )
+        new_start = reloc_spans[0].start_offset
+        new_end = reloc_spans[-1].end_offset
+        live_grp = DiscoveredSpriteGroup(
+            group_id=group.group_id,
+            name=group.name,
+            format_kind=group.format_kind,
+            source_kind=group.source_kind,
+            file_path=group.file_path,
+            mode=group.mode,
+            width=group.width,
+            height=group.height,
+            mc1=group.mc1,
+            mc2=group.mc2,
+            bg_color=group.bg_color,
+            frames=list(group.frames),
+            frame_spans=reloc_spans,
+            group_start_offset=new_start,
+            group_end_offset=new_end,
+            line_number=_line_number_at(source_text, new_start),
+            source_snapshot=source_text[new_start:new_end],
+            origin_address=group.origin_address,
         )
         return live_grp, True
 
@@ -2372,6 +3153,55 @@ def reinsert_sprite_group_detailed(
             note=note,
         )
 
+    # --- Case 2d: Decompiled Porter ZX Spectrum 1-bpp sprite dump (exact in-place payload patch) ---
+    if live_group.format_kind == "asm_zx_addr_dump":
+        edits = []
+        count = min(len(updated_frames), len(live_group.frame_spans))
+        changed_bytes = 0
+        for fi in range(count):
+            span = live_group.frame_spans[fi]
+            expected_len = span.zx_width_bytes * span.zx_height_rows
+            if expected_len <= 0 or len(span.byte_spans) != expected_len:
+                raise ValueError(
+                    f"Cannot re-insert ZX sprite '{span.label}': expected {expected_len} byte spans, found {len(span.byte_spans)}."
+                )
+            fr = updated_frames[fi]
+            if fr.width != span.zx_width_bytes * 8 or fr.height != span.zx_height_rows:
+                raise ValueError(
+                    f"Cannot re-insert ZX sprite '{span.label}': expected {span.zx_width_bytes * 8}x{span.zx_height_rows}, "
+                    f"got {fr.width}x{fr.height}."
+                )
+            raw = encode_zx_1bpp(
+                fr,
+                width_bytes=span.zx_width_bytes,
+                height=span.zx_height_rows,
+                bottom_up=span.zx_bottom_up,
+            )
+            for bi in range(expected_len):
+                t_start, t_end, is_upper = span.byte_spans[bi]
+                b = raw[bi]
+                if b != span.raw_bytes[bi]:
+                    changed_bytes += 1
+                tok = f"${b:02X}" if is_upper else f"${b:02x}"
+                edits.append((t_start, t_end, tok))
+        updated = source_text
+        for s, e, rep in sorted(edits, key=lambda item: item[0], reverse=True):
+            updated = updated[:s] + rep + updated[e:]
+        s_line = _line_number_at(updated, live_group.group_start_offset)
+        e_line = _line_number_at(updated, live_group.group_end_offset)
+        if len(updated_frames) > len(live_group.frame_spans):
+            extra_note = f"patched first {count} of {len(updated_frames)} frames in-place to preserve fixed ZX RAM addresses"
+            note = f"{note}; {extra_note}" if note else extra_note
+        return ReinsertResult(
+            updated_text=updated,
+            start_line=s_line,
+            end_line=e_line,
+            bytes_changed=changed_bytes,
+            frames_written=count,
+            relocated=relocated,
+            note=note,
+        )
+
     # --- Case 3: C / Oscar64 sprite array ---
     if live_group.format_kind == "c_array":
         first = live_group.frame_spans[0]
@@ -2508,3 +3338,72 @@ def reinsert_sprite_group(
     preserving all surrounding code, labels, directives, and formatting style.
     """
     return reinsert_sprite_group_detailed(source_text, group, updated_frames).updated_text
+
+
+def reinsert_binary_sprite_group(
+    group: DiscoveredSpriteGroup,
+    updated_frames: List[MultiPlatformSpriteFrame],
+) -> ReinsertResult:
+    """
+    Safely patch edited Porter ZX Spectrum 1-bpp sprite frames directly inside a `.import binary`
+    image file (e.g. `game.image.bin`), verifying header bytes and preserving exact file length.
+    """
+    if group.format_kind != "bin_zx_image":
+        raise ValueError(f"Expected 'bin_zx_image' group, got '{group.format_kind}'.")
+    if not updated_frames:
+        raise ValueError("Cannot re-insert an empty frame list.")
+    target = group.bin_file_path or group.file_path
+    if target is None or not target.is_file():
+        raise FileNotFoundError(f"Binary sprite image file not found: {target}")
+
+    buf = bytearray(target.read_bytes())
+    count = min(len(updated_frames), len(group.frame_spans))
+    changed_bytes = 0
+
+    for fi in range(count):
+        sp = group.frame_spans[fi]
+        if sp.bin_file_offset is None:
+            raise ValueError(f"Missing binary file offset for sprite '{sp.label}'.")
+        payload_len = sp.zx_width_bytes * sp.zx_height_rows
+        off = sp.bin_file_offset
+        hdr = sp.zx_header_bytes
+        if payload_len <= 0 or off < hdr or off + payload_len > len(buf):
+            raise ValueError(
+                f"Binary offset out of range for sprite '{sp.label}' (off={off}, len={payload_len}, file={len(buf)})."
+            )
+        if hdr > 0:
+            live_hdr = bytes(buf[off - hdr : off])
+            if live_hdr != sp.zx_header_raw:
+                raise ValueError(
+                    f"Binary header mismatch for sprite '{sp.label}' (expected {sp.zx_header_raw.hex()}, got {live_hdr.hex()}) — aborting patch."
+                )
+        fr = updated_frames[fi]
+        if fr.width != sp.zx_width_bytes * 8 or fr.height != sp.zx_height_rows:
+            raise ValueError(
+                f"Cannot patch binary sprite '{sp.label}': expected {sp.zx_width_bytes * 8}x{sp.zx_height_rows}, "
+                f"got {fr.width}x{fr.height}."
+            )
+        raw = encode_zx_1bpp(
+            fr,
+            width_bytes=sp.zx_width_bytes,
+            height=sp.zx_height_rows,
+            bottom_up=sp.zx_bottom_up,
+        )
+        for bi in range(payload_len):
+            if buf[off + bi] != raw[bi]:
+                changed_bytes += 1
+                buf[off + bi] = raw[bi]
+
+    target.write_bytes(bytes(buf))
+    note = ""
+    if len(updated_frames) > len(group.frame_spans):
+        note = f"patched first {count} of {len(updated_frames)} frames in-place to preserve binary image layout"
+    return ReinsertResult(
+        updated_text="",
+        start_line=1,
+        end_line=1,
+        bytes_changed=changed_bytes,
+        frames_written=count,
+        relocated=False,
+        note=note,
+    )

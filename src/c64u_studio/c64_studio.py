@@ -10924,7 +10924,7 @@ class C64StudioApp:
 
     def _reinsert_sprite_group_into_studio(self, group, updated_frames) -> tuple[bool, str]:
         """Re-insert edited sprite/animation frames back into the exact right Studio tab or game source file."""
-        from .sprite_scanner import reinsert_sprite_group_detailed
+        from .sprite_scanner import reinsert_binary_sprite_group, reinsert_sprite_group_detailed
 
         def _scroll_editor_to_line(widget, line_no: int) -> None:
             try:
@@ -10943,6 +10943,18 @@ class C64StudioApp:
             )
 
         try:
+            if group.format_kind == "bin_zx_image":
+                res = reinsert_binary_sprite_group(group, updated_frames)
+                bin_name = (group.bin_file_path or group.file_path).name if (group.bin_file_path or group.file_path) else "binary image"
+                suffix = f" ({res.note})" if res.note else ""
+                msg = (
+                    f"✓ Patched {res.frames_written} frame(s) of '{group.name}' "
+                    f"in {bin_name} ({res.bytes_changed} byte{'s' if res.bytes_changed != 1 else ''} changed){suffix}."
+                )
+                self._write_log(msg)
+                self.notify(f"UPDATED {group.name.upper()} IN {bin_name.upper()}")
+                return True, msg
+
             if group.source_kind == "editor_buffer":
                 # Guard against tab switches since scanning: verify the active tab matches `group.file_path`
                 target_tab = None
