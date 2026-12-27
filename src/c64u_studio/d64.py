@@ -393,17 +393,26 @@ def save_prg_to_d64(
     disk_name: Optional[str] = None,
     file_name: Optional[str] = None,
     disk_id: str = "2A",
+    *,
+    write_cfg: bool = False,
+    title_config: Optional[object] = None,
+    source_path: Optional[Union[str, Path]] = None,
+    manifest_path: Optional[Union[str, Path]] = None,
 ) -> Path:
     """
     Package an existing .prg file into a standard 1541 .d64 disk image.
-    
+
     Args:
         prg_path: Path to existing .prg file.
         d64_path: Optional target .d64 path (defaults to <prg_stem>.d64 in same folder).
         disk_name: Optional disk header label (defaults to uppercase filename).
         file_name: Optional file directory name (defaults to uppercase filename).
         disk_id: 2-character disk ID.
-        
+        write_cfg: If True, also writes a sibling Firmware 1.2.1 `<stem>.cfg`.
+        title_config: Optional `TitleConfig` instance for the sibling `.cfg`.
+        source_path: Optional source path for inferring `.cfg` settings.
+        manifest_path: Optional `build.py` manifest path for inferring `.cfg` settings.
+
     Returns:
         Path to the saved .d64 file.
     """
@@ -422,7 +431,17 @@ def save_prg_to_d64(
         files=[(f_name, prg_data)],
     )
 
+    out_d64.parent.mkdir(parents=True, exist_ok=True)
     out_d64.write_bytes(d64_bytes)
+    if write_cfg:
+        from .title_config import write_title_config
+
+        write_title_config(
+            out_d64,
+            config=title_config,  # type: ignore[arg-type]
+            source_path=source_path,
+            manifest_path=manifest_path,
+        )
     return out_d64
 
 

@@ -21,7 +21,7 @@ from .env import load_env
 
 load_env()
 
-DEPLOYABLE_SUFFIXES = (".prg", ".d64", ".crt", ".tap", ".sid", ".cfg")
+DEPLOYABLE_SUFFIXES = (".prg", ".d64", ".d81", ".crt", ".tap", ".sid", ".cfg")
 DEFAULT_C64U_FTP_PORT = 21
 DEFAULT_C64U_FTP_DIR = "/SD/c64u-studio"
 
@@ -103,7 +103,7 @@ def _collect_deploy_paths(
         if p not in seen:
             seen.add(p)
             resolved.append(p)
-        if include_cfg and p.suffix.lower() in (".prg", ".d64", ".crt", ".tap"):
+        if include_cfg and p.suffix.lower() in (".prg", ".d64", ".d81", ".crt", ".tap"):
             cfg = p.with_suffix(".cfg")
             if cfg.is_file() and cfg.resolve() not in seen:
                 seen.add(cfg.resolve())

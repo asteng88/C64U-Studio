@@ -5,6 +5,7 @@ Provides synchronous and asynchronous methods to interact with the Commodore 64 
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import time
@@ -175,21 +176,36 @@ class C64UClientError(Exception):
 class C64UClient:
     """Client for controlling the Commodore 64 Ultimate (C64U) via its HTTP REST API."""
 
+    target_kind: str = "c64u"
+
     def __init__(
         self,
         host: Optional[str] = None,
         port: Optional[int] = None,
         password: Optional[str] = None,
         timeout: float = 10.0,
+        *,
+        connect_timeout: float = 3.0,
+        read_timeout: Optional[float] = None,
+        write_timeout: Optional[float] = None,
+        pool_timeout: float = 5.0,
+        max_retries: int = 3,
+        retry_backoff: float = 0.25,
     ):
         """
         Initialize the C64U REST client.
-        
+
         Args:
             host: IP address or hostname of the C64U (defaults to env C64U_HOST or 'c64u.local').
             port: REST API port (defaults to env C64U_PORT or 80).
             password: Optional network security password (defaults to env C64U_PASSWORD).
-            timeout: Request timeout in seconds.
+            timeout: Default request timeout in seconds.
+            connect_timeout: TCP/mDNS connection timeout in seconds (capped at `timeout`).
+            read_timeout: Response read timeout in seconds (defaults to `timeout`).
+            write_timeout: Request body write timeout in seconds (defaults to `timeout`).
+            pool_timeout: Connection pool timeout in seconds.
+            max_retries: Total retry attempts on transient network/502-504 errors (minimum 1).
+            retry_backoff: Base linear backoff delay in seconds between retry attempts.
         """
         self.host = host or os.getenv("C64U_HOST", "c64u.local")
         if port is not None:
@@ -199,7 +215,26 @@ class C64UClient:
         else:
             self.port = 80
         self.password = password or os.getenv("C64U_PASSWORD")
-        self.timeout = timeout
+        self.timeout = float(timeout)
+        self.connect_timeout = min(float(connect_timeout), self.timeout)
+        self.read_timeout = float(read_timeout) if read_timeout is not None else self.timeout
+        self.write_timeout = float(write_timeout) if write_timeout is not None else self.timeout
+        self.pool_timeout = float(pool_timeout)
+        self.http_timeout = httpx.Timeout(
+            timeout=self.timeout,
+            connect=self.connect_timeout,
+            read=self.read_timeout,
+            write=self.write_timeout,
+            pool=self.pool_timeout,
+        )
+        env_retries = os.getenv("C64U_RETRIES")
+        if max_retries == 3 and env_retries:
+            try:
+                max_retries = int(env_retries)
+            except ValueError:
+                pass
+        self.max_retries = max(1, int(max_retries))
+        self.retry_backoff = max(0.0, float(retry_backoff))
         self.base_url = f"http://{self.host}:{self.port}/v1"
 
     def configure(
@@ -232,14 +267,29 @@ class C64UClient:
             headers["X-Password"] = self.password
         return headers
 
-    def _new_http_client(self, *, timeout: Optional[float] = None) -> httpx.Client:
+    def _resolve_timeout(self, timeout: Optional[Union[float, httpx.Timeout]] = None) -> httpx.Timeout:
+        if isinstance(timeout, httpx.Timeout):
+            return timeout
+        if timeout is None:
+            return self.http_timeout
+        t = float(timeout)
+        return httpx.Timeout(
+            timeout=t,
+            connect=min(self.connect_timeout, t),
+            read=t,
+            write=t,
+            pool=self.pool_timeout,
+        )
+
+    def _new_http_client(self, *, timeout: Optional[Union[float, httpx.Timeout]] = None) -> httpx.Client:
         """Create a direct-LAN IPv4-preferred HTTP client tuned for the C64U's embedded lwIP server.
 
         - ``trust_env=False`` prevents OS/VPN HTTP proxies from hijacking local LAN/mDNS traffic.
         - ``Connection: close`` ensures the C64U immediately frees its limited lwIP TCP sockets.
         - ``local_address="0.0.0.0"`` forces IPv4 so mDNS (``c64u.local``) doesn't stall on IPv6 AAAA queries.
+        - Structured ``httpx.Timeout`` gives independent connect, read, write, and pool bounds.
         """
-        eff_timeout = self.timeout if timeout is None else timeout
+        eff_timeout = self._resolve_timeout(timeout)
         kwargs: Dict[str, Any] = {
             "timeout": eff_timeout,
             "trust_env": False,
@@ -260,32 +310,36 @@ class C64UClient:
         self,
         op: Any,
         *,
-        retries: int = 2,
-        retry_delay: float = 0.25,
+        retries: Optional[int] = None,
+        retry_delay: Optional[float] = None,
     ) -> Any:
-        """Execute a C64U HTTP operation with bounded retry on transient LAN/Wi-Fi/lwIP hiccups."""
+        """Execute a C64U HTTP operation with bounded retry on transient LAN/Wi-Fi/502-504 hiccups."""
         transient_types = (
+            httpx.TimeoutException,
             httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.ReadTimeout,
-            httpx.WriteTimeout,
-            httpx.PoolTimeout,
             httpx.RemoteProtocolError,
             httpx.ReadError,
             httpx.WriteError,
             OSError,
         )
+        attempts = max(1, self.max_retries if retries is None else (int(retries) + 1))
+        backoff = self.retry_backoff if retry_delay is None else max(0.0, float(retry_delay))
         last_exc: Optional[Exception] = None
-        attempts = max(1, int(retries) + 1)
         for attempt in range(attempts):
             try:
                 return op()
             except C64UClientError:
                 raise
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (502, 503, 504) and attempt + 1 < attempts:
+                    last_exc = exc
+                    time.sleep(backoff * (attempt + 1))
+                    continue
+                raise
             except transient_types as exc:
                 last_exc = exc
                 if attempt + 1 < attempts:
-                    time.sleep(retry_delay * (attempt + 1))
+                    time.sleep(backoff * (attempt + 1))
                     continue
                 raise
         if last_exc is not None:
@@ -327,7 +381,7 @@ class C64UClient:
             raise C64UClientError(f"No supported info endpoint responded at {self.base_url}")
 
         try:
-            return self._run_with_retry(_attempt, retries=2, retry_delay=0.25)
+            return self._run_with_retry(_attempt)
         except C64UClientError:
             raise
         except Exception as e:
@@ -618,3 +672,324 @@ class C64UClient:
             raise
         except Exception as e:
             raise C64UClientError(f"Failed to send keystrokes: {e}") from e
+
+
+class AsyncC64UClient:
+    """Async ``httpx.AsyncClient`` REST client for C64U with structured timeouts and retries.
+
+    Ideal for Python 3.11+ ``asyncio.TaskGroup`` compile/deploy pipelines.
+    """
+
+    target_kind: str = "c64u"
+
+    def __init__(
+        self,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        password: Optional[str] = None,
+        timeout: float = 10.0,
+        *,
+        connect_timeout: float = 3.0,
+        read_timeout: Optional[float] = None,
+        write_timeout: Optional[float] = None,
+        pool_timeout: float = 5.0,
+        max_retries: int = 3,
+        retry_backoff: float = 0.25,
+    ):
+        self.host = host or os.getenv("C64U_HOST", "c64u.local")
+        if port is not None:
+            self.port = int(port)
+        elif os.getenv("C64U_PORT"):
+            self.port = int(os.environ["C64U_PORT"])
+        else:
+            self.port = 80
+        self.password = password or os.getenv("C64U_PASSWORD")
+        self.timeout = float(timeout)
+        self.connect_timeout = min(float(connect_timeout), self.timeout)
+        self.read_timeout = float(read_timeout) if read_timeout is not None else self.timeout
+        self.write_timeout = float(write_timeout) if write_timeout is not None else self.timeout
+        self.pool_timeout = float(pool_timeout)
+        self.http_timeout = httpx.Timeout(
+            timeout=self.timeout,
+            connect=self.connect_timeout,
+            read=self.read_timeout,
+            write=self.write_timeout,
+            pool=self.pool_timeout,
+        )
+        self.max_retries = max(1, int(max_retries))
+        self.retry_backoff = max(0.0, float(retry_backoff))
+        self.base_url = f"http://{self.host}:{self.port}/v1"
+        self._client: Optional[httpx.AsyncClient] = None
+
+    def _headers(self) -> Dict[str, str]:
+        headers: Dict[str, str] = {}
+        if self.password:
+            headers["X-Password"] = self.password
+        return headers
+
+    def _new_async_client(self, *, timeout: Optional[Union[float, httpx.Timeout]] = None) -> httpx.AsyncClient:
+        eff_timeout = self.http_timeout if timeout is None else timeout
+        kwargs: Dict[str, Any] = {
+            "timeout": eff_timeout,
+            "trust_env": False,
+            "headers": {"Connection": "close"},
+        }
+        if ":" not in (self.host or "") and isinstance(httpx.AsyncClient, type):
+            try:
+                kwargs["transport"] = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+            except Exception:
+                pass
+        try:
+            return httpx.AsyncClient(**kwargs)
+        except TypeError:
+            return httpx.AsyncClient(timeout=eff_timeout)
+
+    async def __aenter__(self) -> "AsyncC64UClient":
+        self._client = self._new_async_client()
+        return self
+
+    async def __aexit__(self, _exc_type, _exc, _tb) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def _run_with_retry_async(self, op: Any, *, max_retries: Optional[int] = None) -> Any:
+        transient_types = (
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+            httpx.WriteError,
+            OSError,
+        )
+        attempts = max(1, self.max_retries if max_retries is None else int(max_retries))
+        last_exc: Optional[Exception] = None
+        for attempt in range(attempts):
+            try:
+                return await op()
+            except C64UClientError:
+                raise
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (502, 503, 504) and attempt + 1 < attempts:
+                    last_exc = exc
+                    await asyncio.sleep(self.retry_backoff * (attempt + 1))
+                    continue
+                raise
+            except transient_types as exc:
+                last_exc = exc
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(self.retry_backoff * (attempt + 1))
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise C64UClientError("Async C64U request failed unexpectedly")
+
+    async def _request(
+        self,
+        method: str,
+        endpoint: str,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        url = f"{self.base_url}{endpoint}"
+        headers = {**self._headers(), **kwargs.pop("headers", {})}
+        if self._client is not None:
+            return await self._client.request(method, url, headers=headers, **kwargs)
+        async with self._new_async_client() as client:
+            return await client.request(method, url, headers=headers, **kwargs)
+
+    async def get_info(self) -> Dict[str, Any]:
+        async def _attempt() -> Dict[str, Any]:
+            last_res: Optional[httpx.Response] = None
+            for ep in ("/info", "/version", "/about"):
+                res = await self._request("GET", ep)
+                last_res = res
+                if res.status_code in (401, 403):
+                    raise C64UClientError(
+                        f"Authentication required by C64U at {self.base_url} (HTTP {res.status_code})"
+                    )
+                if res.status_code == 200:
+                    return C64UClient._safe_json(res)
+                if res.status_code in (404, 405, 501):
+                    continue
+                res.raise_for_status()
+            if last_res is not None:
+                last_res.raise_for_status()
+            raise C64UClientError(f"No supported info endpoint responded at {self.base_url}")
+
+        try:
+            return await self._run_with_retry_async(_attempt)
+        except C64UClientError:
+            raise
+        except Exception as exc:
+            raise C64UClientError(f"Failed to connect to C64U at {self.base_url}: {exc}") from exc
+
+    async def run_prg(self, prg: Union[bytes, Path, str]) -> Dict[str, Any]:
+        data = prg.read_bytes() if isinstance(prg, Path) else (Path(prg).read_bytes() if isinstance(prg, str) else prg)
+
+        async def _do() -> Dict[str, Any]:
+            res = await self._request("POST", "/runners:run_prg", content=data)
+            res.raise_for_status()
+            return C64UClient._safe_json(res) if res.content else {"status": "success", "bytes_sent": len(data)}
+
+        try:
+            return await self._run_with_retry_async(_do)
+        except C64UClientError:
+            raise
+        except Exception as exc:
+            raise C64UClientError(f"Failed to DMA run PRG: {exc}") from exc
+
+    async def load_prg(self, prg: Union[bytes, Path, str]) -> Dict[str, Any]:
+        data = prg.read_bytes() if isinstance(prg, Path) else (Path(prg).read_bytes() if isinstance(prg, str) else prg)
+
+        async def _do() -> Dict[str, Any]:
+            res = await self._request("POST", "/runners:load_prg", content=data)
+            res.raise_for_status()
+            return C64UClient._safe_json(res) if res.content else {"status": "success", "bytes_sent": len(data)}
+
+        try:
+            return await self._run_with_retry_async(_do)
+        except C64UClientError:
+            raise
+        except Exception as exc:
+            raise C64UClientError(f"Failed to DMA load PRG: {exc}") from exc
+
+    async def read_memory(self, address: int, length: int) -> bytes:
+        params = {"address": f"{address:04X}", "length": str(length)}
+
+        async def _do() -> bytes:
+            res = await self._request("GET", "/machine:readmem", params=params)
+            if res.status_code == 404:
+                res = await self._request("GET", "/machine:read_mem", params=params)
+            res.raise_for_status()
+            return res.content
+
+        try:
+            return await self._run_with_retry_async(_do)
+        except C64UClientError:
+            raise
+        except Exception as exc:
+            raise C64UClientError(f"Failed to read memory at ${address:04X}: {exc}") from exc
+
+    async def write_memory(self, address: int, data: Union[bytes, List[int], str]) -> Dict[str, Any]:
+        if isinstance(data, list):
+            payload = bytes(data)
+        elif isinstance(data, str):
+            payload = bytes.fromhex(data.replace(" ", "").replace("$", ""))
+        else:
+            payload = data
+
+        chunk_size = 64
+        try:
+            for offset in range(0, len(payload), chunk_size):
+                chunk = payload[offset : offset + chunk_size]
+                params = {"address": f"{address + offset:04X}", "data": chunk.hex()}
+
+                async def _put(p: Dict[str, str] = params) -> None:
+                    res = await self._request("PUT", "/machine:writemem", params=p)
+                    res.raise_for_status()
+
+                await self._run_with_retry_async(_put)
+            return {"status": "success", "bytes_written": len(payload)}
+        except C64UClientError:
+            raise
+        except Exception as exc:
+            raise C64UClientError(f"Failed to write memory at ${address:04X}: {exc}") from exc
+
+    async def reset(self, reboot: bool = False) -> Dict[str, Any]:
+        endpoint = "reboot" if reboot else "reset"
+
+        async def _do() -> Dict[str, Any]:
+            res = await self._request("PUT", f"/machine:{endpoint}")
+            res.raise_for_status()
+            return {"status": "success", "action": endpoint}
+
+        try:
+            return await self._run_with_retry_async(_do)
+        except C64UClientError:
+            raise
+        except Exception as exc:
+            raise C64UClientError(f"Failed to {endpoint} machine: {exc}") from exc
+
+    async def pause(self) -> Dict[str, Any]:
+        async def _do() -> Dict[str, Any]:
+            res = await self._request("PUT", "/machine:pause")
+            res.raise_for_status()
+            return {"status": "paused"}
+
+        return await self._run_with_retry_async(_do)
+
+    async def resume(self) -> Dict[str, Any]:
+        async def _do() -> Dict[str, Any]:
+            res = await self._request("PUT", "/machine:resume")
+            res.raise_for_status()
+            return {"status": "resumed"}
+
+        return await self._run_with_retry_async(_do)
+
+    async def send_keys(self, text: str, delay_ms: int = 40) -> Dict[str, Any]:
+        petscii = encode_petscii_keys(text)
+        if not petscii:
+            return {"status": "keys_sent", "text": text, "bytes_sent": 0, "chunks": 0, "method": "kernal_dma"}
+        poll_s = max(0.015, min(delay_ms / 1000.0, 0.1))
+        chunks = 0
+        for offset in range(0, len(petscii), KERNAL_KEYBUF_MAX):
+            chunk = petscii[offset : offset + KERNAL_KEYBUF_MAX]
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                cur = await self.read_memory(KERNAL_KEYBUF_LEN_ADDR, 1)
+                if not cur or cur[0] == 0:
+                    break
+                await asyncio.sleep(poll_s)
+            await self.write_memory(KERNAL_KEYBUF_ADDR, chunk)
+            await self.write_memory(KERNAL_KEYBUF_LEN_ADDR, [len(chunk)])
+            chunks += 1
+            if offset + KERNAL_KEYBUF_MAX < len(petscii):
+                await asyncio.sleep(poll_s)
+        return {
+            "status": "keys_sent",
+            "text": text,
+            "bytes_sent": len(petscii),
+            "chunks": chunks,
+            "method": "kernal_dma",
+        }
+
+    async def mount_disk(self, drive: str, image_path: Union[str, Path]) -> Dict[str, Any]:
+        p = Path(image_path).resolve()
+        data = p.read_bytes()
+        ext = p.suffix.lstrip(".").lower() or "d64"
+
+        async def _do() -> Dict[str, Any]:
+            res = await self._request(
+                "POST",
+                f"/drives/{drive}:mount",
+                params={"type": ext},
+                content=data,
+            )
+            res.raise_for_status()
+            return C64UClient._safe_json(res) if res.content else {"status": "mounted", "drive": drive, "image": p.name}
+
+        try:
+            return await self._run_with_retry_async(_do)
+        except C64UClientError:
+            raise
+        except Exception as exc:
+            raise C64UClientError(f"Failed to mount {p.name} on drive {drive}: {exc}") from exc
+
+
+__all__ = [
+    "AsyncC64UClient",
+    "C64UClient",
+    "C64UClientError",
+    "FirmwareStatus",
+    "KERNAL_KEYBUF_ADDR",
+    "KERNAL_KEYBUF_LEN_ADDR",
+    "KERNAL_KEYBUF_MAX",
+    "MIN_RECOMMENDED_FIRMWARE",
+    "check_firmware_version",
+    "encode_petscii_keys",
+    "parse_firmware_version",
+]

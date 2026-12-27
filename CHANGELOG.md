@@ -4,6 +4,27 @@ All notable changes to **C64U Studio** are documented in this file.
 
 ---
 
+## [0.3.9] — 2026-12-26 — Firmware 1.2.1 FTP Build Server, 1581 `.d81` Export, Per-Title Drive `.cfg`, VICE 3.11 Deploy & Python 3.11+
+
+### Highlights
+- **Commodore 1581 `.d81` Disk Image Exporter (`d81.py`)**:
+  - Full 80-track × 40-sector (819,200-byte) reader/writer with Track 40 header (`'D'` / `'3D'`), dual-sector BAM (`T40 S1` tracks 1–40, `T40 S2` tracks 41–80), and multi-sector directory chains (`T40 S3..S39`, up to 296 files).
+  - Wired into `compiler.py`, `release_packager.py` (shipping both `.d64` and `.d81`), `ftp_deploy.py`, and the IDE (`EXPORT .D81 [1581]` / `BUILD .D81 [1581]`).
+- **Firmware 1.2.1 Per-Title `.cfg` Drive, SID & Cartridge Profiles (`title_config.py`)**:
+  - Added `[Drive A Settings]` (`Drive`, `Drive Type` = `1541`/`1571`/`1581`, `Drive Bus ID`, optional ROM), `[Drive B Settings]`, `[Software IEC Settings]`, and `Custom Cartridge` alongside SID/video/REU/turbo settings.
+  - Auto-selects `Drive Type=1581` for `.d81` exports, writes sibling `.cfg` files next to `.prg`/`.d64`/`.d81`/`.crt`, and loads `c64u_title.toml` / `c64u.toml` via stdlib `tomllib`.
+- **Firmware 1.2.1 `pyftpdlib` Build-Output FTP Server (`ftp_server.py`, `cli.py`, `server.py`)**:
+  - Upgraded `C64StudioFTPServer` with `list_build_artifacts()`, `set_root_dir()`, automatic root switching on IDE builds, CLI `c64u-studio serve-ftp`, and MCP tool `c64_ftp_server` (`start`/`stop`/`status`).
+- **VICE 3.11 `asyncio` Binary Monitor Deploy Target & Hardware-Free CI (`vice_client.py`, `validation_report.py`, `.github/workflows/ci.yml`)**:
+  - Implemented `AsyncViceMonitorClient` (VICE Binary Monitor Protocol v2 over `asyncio` streams, skipping unsolicited `0xFFFFFFFF` events) and sync `ViceDeployClient` plugged directly into `DeploymentValidator.validate_deployment()`, CLI `c64u-studio validate`, MCP `target="vice"`, and the IDE (`RUN VICE 3.11`).
+  - Added GitHub Actions CI (`.github/workflows/ci.yml`) running the full hardware-free suite across Python 3.11, 3.12, and 3.13 (Ubuntu + Windows).
+- **Python 3.11+ Modernization (`tomllib`, `httpx` Timeouts/Retries, `asyncio.TaskGroup`)**:
+  - Raised minimum Python to `>=3.11`, added `tomllib` config loading in `env.py`, added granular `httpx.Timeout` + configurable retries + `AsyncC64UClient` in `client.py`, and added `pipeline.py` using `asyncio.TaskGroup` for parallel compile/preflight/packaging/deploy.
+- **Test Suite Fixes (`302 passed, 2 skipped, 0 failed`)**:
+  - Added comprehensive hardware-free tests (`tests/test_modern_121_vice_d81_pipeline.py`) and fixed 8 pre-existing stale test failures (`setup_bridge` → `setup_studio`, Help menu/title/language bar assertions, and `dodgeball_88.asm` scanner expectations).
+
+---
+
 ## [0.3.8] — 2026-12-20 — Load Screen Showcase Controls, Porter ZX Sprite Auto-Finder & Intuitive Paint Palette
 
 ### Highlights & Fixes

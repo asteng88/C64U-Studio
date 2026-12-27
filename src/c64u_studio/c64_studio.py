@@ -78,8 +78,10 @@ def _tui_attr(name: str, default):
 from .compiler import CrossCompiler, KickAssVersionStatus
 from .crt import save_prg_to_crt
 from .d64 import D64Disk, D64Entry, save_prg_to_d64
+from .d81 import save_prg_to_d81
 from .ftp_deploy import DEFAULT_C64U_FTP_DIR, deploy_to_c64u_ftp
 from .ftp_server import C64StudioFTPServer, DEFAULT_FTP_PORT
+from .vice_client import ViceDeployClient
 from .gamedev import GAME_TOOLS, default_target_dir, run_tool
 from .modern_ui import (
     DEFAULT_MODERN_THEME,
@@ -3069,6 +3071,7 @@ class C64StudioApp:
         self.last_tap_path: Optional[Path] = None
         self.last_hyper_tap_path: Optional[Path] = None
         self.last_d64_path: Optional[Path] = None
+        self.last_d81_path: Optional[Path] = None
         self.last_crt_path: Optional[Path] = None
         self.last_cfg_path: Optional[Path] = None
         self.last_release_zip_path: Optional[Path] = None
@@ -3178,6 +3181,7 @@ class C64StudioApp:
                     ("btn-export-tap", "EXPORT .TAP  [⇧F2]", self.action_export_tap),
                     ("btn-export-hyperload", "HYPERLOAD    [F12]", self.action_export_hyperload),
                     ("btn-export-d64", "EXPORT .D64  [⇧F9]", self.action_compile_d64),
+                    ("btn-export-d81", "EXPORT .D81 [1581]", self.action_compile_d81),
                     ("btn-export-crt", "EXPORT .CRT  [⇧F7]", self.action_compile_crt),
                 ],
             ),
@@ -3197,6 +3201,7 @@ class C64StudioApp:
                     ("btn-build-tap", "BUILD .TAP    [⇧F2]", lambda: self.action_build_with_format("tap")),
                     ("btn-build-hypertap", "BUILD HYPER.TAP[F12]", lambda: self.action_build_with_format("hypertap")),
                     ("btn-build-d64", "BUILD .D64    [⇧F9]", lambda: self.action_build_with_format("d64")),
+                    ("btn-build-d81", "BUILD .D81   [1581]", lambda: self.action_build_with_format("d81")),
                     ("btn-build-crt", "EXPORT .CRT   [⇧F7]", lambda: self.action_build_with_format("crt")),
                     ("btn-build-all", "BUILD ALL MEDIA    ", lambda: self.action_build_with_format("all")),
                     ("btn-package-release", "PACKAGE ZIP   [REL]", self.action_package_release),
@@ -3217,6 +3222,7 @@ class C64StudioApp:
                 [
                     ("btn-refresh", "PING C64U     [F4]", self.action_refresh_connection),
                     ("btn-send-c64u", "▶ SEND TO C64U [F5]", self.action_send_to_c64u),
+                    ("btn-run-vice", "▶ RUN VICE 3.11   ", self.action_run_vice),
                     ("btn-ftp-deploy", "DEPLOY FTP   [SD ]", self.action_ftp_deploy),
                     ("btn-ftp-server", "FTP SERVER   [LAN]", self.action_toggle_ftp_server),
                     ("btn-play-sid", "SEND/PLAY SID [^P]", self.action_play_sid),
@@ -8701,7 +8707,14 @@ class C64StudioApp:
             self._pulse_raster_border("FORMATTING & WRITING 1541 .D64 DISK", 500)
             out_d64 = prg.with_suffix(".d64")
             try:
-                save_prg_to_d64(prg, d64_path=out_d64, disk_name=prg.stem.upper()[:16])
+                save_prg_to_d64(
+                    prg,
+                    d64_path=out_d64,
+                    disk_name=prg.stem.upper()[:16],
+                    write_cfg=(mode == "d64"),
+                    source_path=self.loaded_file if (self.loaded_file and self.loaded_file.is_file()) else None,
+                    manifest_path=self._project_manifest(),
+                )
                 self.last_d64_path = out_d64
                 created.append(out_d64)
                 sz = out_d64.stat().st_size
@@ -8709,6 +8722,26 @@ class C64StudioApp:
             except Exception as exc:
                 self._write_log(f"D64 Packaging Error: {exc}")
                 self.notify(f"D64 EXPORT ERROR: {exc}", severity="error")
+
+        if mode in ("d81", "all"):
+            self._pulse_raster_border("FORMATTING & WRITING 1581 .D81 DISK", 500)
+            out_d81 = prg.with_suffix(".d81")
+            try:
+                save_prg_to_d81(
+                    prg,
+                    d81_path=out_d81,
+                    disk_name=prg.stem.upper()[:16],
+                    write_cfg=(mode == "d81"),
+                    source_path=self.loaded_file if (self.loaded_file and self.loaded_file.is_file()) else None,
+                    manifest_path=self._project_manifest(),
+                )
+                self.last_d81_path = out_d81
+                created.append(out_d81)
+                sz = out_d81.stat().st_size
+                self._write_log(f"✓ 1581 D81 Disk Image Generated: {out_d81} ({sz:,} bytes)")
+            except Exception as exc:
+                self._write_log(f"D81 Packaging Error: {exc}")
+                self.notify(f"D81 EXPORT ERROR: {exc}", severity="error")
 
         if mode in ("crt", "crt_64k", "all") and not skip_crt:
             is_64k = mode == "crt_64k"
@@ -8727,6 +8760,16 @@ class C64StudioApp:
             except Exception as exc:
                 self._write_log(f"CRT Packaging Error: {exc}")
                 self.notify(f"CRT EXPORT ERROR: {exc}", severity="error")
+
+        # Keep active Firmware 1.2.1 FTP build-output server pointed at the latest build folder
+        if self._ftp_server is not None and self._ftp_server.is_running:
+            try:
+                st = self._ftp_server.set_root_dir(prg.parent)
+                self._write_log(
+                    f"  FTP pickup (C64U 1.2.1): {st.url}/{prg.name}"
+                )
+            except Exception:
+                pass
 
         if created:
             names = ", ".join(p.name for p in created)
@@ -10124,26 +10167,110 @@ class C64StudioApp:
         self._build_program(_export, package_extra=False)
 
     def action_compile_d64(self) -> None:
-        """Build, then package into a standard 35-track 1541 .d64 disk image."""
+        """Build, then package into a standard 35-track 1541 .d64 disk image + per-title .cfg."""
         def _export(prg: Path) -> None:
             self._pulse_raster_border("FORMATTING & WRITING 1541 .D64 DISK", 500)
             out_d64 = prg.with_suffix(".d64")
             try:
                 save_prg_to_d64(prg, d64_path=out_d64, disk_name=prg.stem.upper()[:16])
+                cfg = write_title_config(
+                    out_d64,
+                    source_path=self.loaded_file,
+                    manifest_path=self._project_manifest(),
+                )
                 self.last_d64_path = out_d64
+                self.last_cfg_path = cfg
                 sz = out_d64.stat().st_size
-                self._write_log(f"✓ 1541 D64 Disk Image Generated: {out_d64} ({sz} bytes)")
+                self._write_log(f"✓ 1541 D64 Disk Image Generated: {out_d64} ({sz} bytes) + {cfg.name}")
                 self.notify(f"COMPILED {out_d64.name.upper()} ({sz} BYTES)")
                 self.show_completion_popup(
                     "Export Complete",
                     f"Created 1541 disk image {out_d64.name} ({sz:,} bytes).",
-                    detail=str(out_d64),
+                    detail=f"{out_d64}\n{cfg.name}",
                 )
             except Exception as exc:
                 self._write_log(f"D64 Packaging Error: {exc}")
                 self.notify(f"D64 EXPORT ERROR: {exc}", severity="error")
 
         self._build_program(_export, package_extra=False)
+
+    def action_compile_d81(self) -> None:
+        """Build, then package into an 80-track 1581 .d81 disk image + 1581 per-title .cfg."""
+        def _export(prg: Path) -> None:
+            self._pulse_raster_border("FORMATTING & WRITING 1581 .D81 DISK", 500)
+            out_d81 = prg.with_suffix(".d81")
+            try:
+                save_prg_to_d81(
+                    prg,
+                    d81_path=out_d81,
+                    disk_name=prg.stem.upper()[:16],
+                    write_cfg=True,
+                    source_path=self.loaded_file,
+                    manifest_path=self._project_manifest(),
+                )
+                cfg = out_d81.with_suffix(".cfg")
+                self.last_d81_path = out_d81
+                if cfg.is_file():
+                    self.last_cfg_path = cfg
+                sz = out_d81.stat().st_size
+                self._write_log(f"✓ 1581 D81 Disk Image Generated: {out_d81} ({sz:,} bytes) + {cfg.name}")
+                self.notify(f"COMPILED {out_d81.name.upper()} ({sz:,} BYTES)")
+                self.show_completion_popup(
+                    "Export Complete",
+                    f"Created 1581 disk image {out_d81.name} ({sz:,} bytes).",
+                    detail=f"{out_d81}\n{cfg.name} (Drive Type=1581)",
+                )
+            except Exception as exc:
+                self._write_log(f"D81 Packaging Error: {exc}")
+                self.notify(f"D81 EXPORT ERROR: {exc}", severity="error")
+
+        self._build_program(_export, package_extra=False)
+
+    def action_run_vice(self, *, host: Optional[str] = None, port: Optional[int] = None) -> None:
+        """Build and deploy to a local VICE 3.11 binary monitor target with the same Validation Report."""
+        def _launch(prg: Path) -> None:
+            self._pulse_raster_border("DEPLOYING TO VICE 3.11 BINARY MONITOR", 500)
+            self._write_log(f"▶ Deploying {prg.name} to VICE 3.11 binary monitor...")
+
+            def _worker() -> None:
+                try:
+                    with ViceDeployClient(host=host, port=port) as vc:
+                        res = vc.run_prg(prg)
+                        report = self.validator.validate_deployment(
+                            client=vc,
+                            source_name=prg.name,
+                            prg_path=prg,
+                            execution_mode="VICE_BM",
+                            load_and_exec_success=True,
+                            runner_response=str(res),
+                            settle_delay_sec=0.35,
+                        )
+                    txt = report.format_report(include_full_screen=False)
+                    ok = report.c64u_connected
+                except Exception as exc:
+                    txt = f"VICE 3.11 Deploy Error: {exc}"
+                    ok = False
+
+                def _done() -> None:
+                    if not self.root.winfo_exists():
+                        return
+                    self._write_log(txt)
+                    if ok:
+                        self.notify(f"RUNNING {prg.name.upper()} IN VICE 3.11")
+                    else:
+                        self.notify("VICE 3.11 UNAVAILABLE", severity="error")
+
+                if getattr(self, "_in_mainloop", False):
+                    self.root.after(0, _done)
+                else:
+                    _done()
+
+            if getattr(self, "_in_mainloop", False):
+                threading.Thread(target=_worker, daemon=True).start()
+            else:
+                _worker()
+
+        self._build_program(_launch, package_extra=False)
 
     def action_compile_crt(self) -> None:
         """Build, then wrap into a bootable EasyFlash .crt cartridge image + per-title .cfg."""
@@ -10228,19 +10355,17 @@ class C64StudioApp:
             if cand is not None and cand.is_file() and cand not in existing:
                 existing.append(cand)
         if self.last_prg_path is not None:
-            sib_d64 = self.last_prg_path.with_suffix(".d64")
-            if sib_d64.is_file() and sib_d64 not in existing:
-                existing.append(sib_d64)
-            sib_crt = self.last_prg_path.with_suffix(".crt")
-            if sib_crt.is_file() and sib_crt not in existing:
-                existing.append(sib_crt)
+            for ext in (".d64", ".d81", ".crt"):
+                sib = self.last_prg_path.with_suffix(ext)
+                if sib.is_file() and sib not in existing:
+                    existing.append(sib)
 
         if existing:
             _upload(existing)
         else:
             def _after_build(prg: Path) -> None:
                 bundle = [prg]
-                for ext in (".d64", ".crt"):
+                for ext in (".d64", ".d81", ".crt"):
                     sib = prg.with_suffix(ext)
                     if sib.is_file():
                         bundle.append(sib)
@@ -10287,7 +10412,7 @@ class C64StudioApp:
                 btn.configure(text=f"STOP FTP [:{st.port}]")
             self._write_log(
                 f"✓ Read-only LAN FTP server running at {st.url} (serving {st.root_dir})\n"
-                "  Browse this address in your C64 Ultimate 1.2.1 FTP Client to load .prg, .d64, .crt, and .cfg."
+                "  Browse this address in your C64 Ultimate 1.2.1 FTP Client to load .prg, .d64, .d81, .crt, and .cfg."
             )
             self.notify(f"FTP SERVER LIVE: {st.url}")
         except Exception as exc:

@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Tuple, Union
 
 from .crt import save_prg_to_crt
 from .d64 import save_prg_to_d64
+from .d81 import save_prg_to_d81
 from .title_config import TitleConfig, infer_title_config
 
 
@@ -90,6 +91,8 @@ def build_release_readme(
             f"      automatically applies the recommended PAL/NTSC, SID, and joystick settings.",
             f"  * Real C64 / 1541 Disk Drive ({stem}.d64):",
             f'      LOAD "*",8,1   then   RUN',
+            f"  * Commodore 1581 Disk Drive ({stem}.d81):",
+            f'      80 tracks x 40 sectors (819,200 bytes) — LOAD "*",8,1   then   RUN',
             f"  * EasyFlash Cartridge / VICE ({stem}.crt):",
             f"      Attach cartridge image (or double-click in VICE) for instant boot.",
             "",
@@ -108,6 +111,7 @@ def package_release(
     author: str = "",
     description: str = "",
     include_d64: bool = True,
+    include_d81: bool = True,
     include_crt: bool = True,
     include_cfg: bool = True,
     pal_ntsc_variants: bool = False,
@@ -188,6 +192,16 @@ def package_release(
                         file_name=stem.upper()[:16],
                     )
                     staged.append((f"{folder}{v_stem}.d64", d64_file.read_bytes()))
+
+                if include_d81:
+                    d81_file = save_prg_to_d81(
+                        v_prg,
+                        d81_path=tmp / f"{v_stem}.d81",
+                        disk_name=release_title.upper()[:16],
+                        file_name=stem.upper()[:16],
+                        write_cfg=False,
+                    )
+                    staged.append((f"{folder}{v_stem}.d81", d81_file.read_bytes()))
 
                 if include_crt:
                     crt_file = save_prg_to_crt(

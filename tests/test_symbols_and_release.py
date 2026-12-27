@@ -97,7 +97,7 @@ def test_package_release_single_and_pal_ntsc_zip(tmp_path):
 
     with zipfile.ZipFile(res.zip_path, "r") as zf:
         names = set(zf.namelist())
-        assert names == {"spacerat.prg", "spacerat.d64", "spacerat.crt", "spacerat.cfg", "README.txt"}
+        assert names == {"spacerat.prg", "spacerat.d64", "spacerat.d81", "spacerat.crt", "spacerat.cfg", "README.txt"}
         assert zf.read("spacerat.prg") == prg.read_bytes()
         assert read_d64(zf.read("spacerat.d64")).disk_name == "SPACE-RAT"
         assert read_crt(zf.read("spacerat.crt")).header.signature == CRT_SIGNATURE
@@ -120,10 +120,12 @@ def test_package_release_single_and_pal_ntsc_zip(tmp_path):
         assert {
             "PAL/spacerat_pal.prg",
             "PAL/spacerat_pal.d64",
+            "PAL/spacerat_pal.d81",
             "PAL/spacerat_pal.crt",
             "PAL/spacerat_pal.cfg",
             "NTSC/spacerat_ntsc.prg",
             "NTSC/spacerat_ntsc.d64",
+            "NTSC/spacerat_ntsc.d81",
             "NTSC/spacerat_ntsc.crt",
             "NTSC/spacerat_ntsc.cfg",
             "README.txt",

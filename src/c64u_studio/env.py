@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any, Dict, MutableMapping, Optional
 
@@ -111,10 +112,188 @@ def _search_roots() -> list[Path]:
     return out
 
 
+def _toml_candidate_paths(search_dir: Optional[Path] = None) -> list[Path]:
+    """Ordered list of candidate TOML configuration files (`c64u_studio.toml`, `pyproject.toml`)."""
+    candidates: list[Path] = []
+    if search_dir is not None:
+        sd = Path(search_dir).resolve()
+        candidates.append(sd / "c64u_studio.toml")
+        candidates.append(sd / "pyproject.toml")
+    for root in _search_roots():
+        candidates.append(root / "c64u_studio.toml")
+        candidates.append(root / "pyproject.toml")
+    user_cfg_dirs = [Path.home() / ".config" / "c64u-studio"]
+    appdata = os.getenv("APPDATA")
+    if appdata:
+        user_cfg_dirs.append(Path(appdata) / "C64U-Studio")
+    for d in user_cfg_dirs:
+        candidates.append(d / "c64u_studio.toml")
+    out: list[Path] = []
+    seen: set[str] = set()
+    for p in candidates:
+        k = str(p).lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(p)
+    return out
+
+
+def load_toml_config(
+    path: Optional[Path] = None,
+    *,
+    search_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Load C64U Studio configuration using Python 3.11+ stdlib ``tomllib``.
+
+    If ``path`` is explicitly supplied and contains invalid TOML, raises
+    ``ValueError``. Otherwise searches ``c64u_studio.toml`` (then
+    ``pyproject.toml`` ``[tool.c64u-studio]``) across the search directory,
+    workspace roots, and user config directory.
+    """
+    if path is not None:
+        target = Path(path)
+        if not target.is_file():
+            return {}
+        try:
+            data = tomllib.loads(target.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"Invalid TOML in {target}: {exc}") from exc
+        if target.name.lower() == "pyproject.toml":
+            tool_cfg = data.get("tool", {}).get("c64u-studio", {})
+            return dict(tool_cfg) if isinstance(tool_cfg, dict) else {}
+        return dict(data) if isinstance(data, dict) else {}
+
+    for cand in _toml_candidate_paths(search_dir):
+        if not cand.is_file():
+            continue
+        try:
+            data = tomllib.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        if cand.name.lower() == "pyproject.toml":
+            tool_cfg = data.get("tool", {}).get("c64u-studio", {})
+            if isinstance(tool_cfg, dict) and tool_cfg:
+                return dict(tool_cfg)
+            continue
+        if isinstance(data, dict):
+            return dict(data)
+    return {}
+
+
+_TOML_ENV_MAP: tuple[tuple[str, str, str], ...] = (
+    ("c64u", "host", "C64U_HOST"),
+    ("c64u", "port", "C64U_PORT"),
+    ("c64u", "password", "C64U_PASSWORD"),
+    ("c64u", "timeout", "C64U_TIMEOUT"),
+    ("c64u", "retries", "C64U_RETRIES"),
+    ("vice", "host", "VICE_HOST"),
+    ("vice", "port", "VICE_PORT"),
+    ("vice", "binary", "VICE_BIN"),
+    ("vice", "bin", "VICE_BIN"),
+    ("ftp", "server_port", "C64U_FTP_SERVER_PORT"),
+    ("ftp", "server_host", "C64U_FTP_SERVER_HOST"),
+    ("ftp", "deploy_dir", "C64U_FTP_DIR"),
+)
+
+
+def _apply_toml_defaults_to_env(toml_cfg: Dict[str, Any]) -> Dict[str, str]:
+    """Populate unset ``os.environ`` keys from TOML sections without overriding explicit env or ``.env``."""
+    applied: Dict[str, str] = {}
+    for section, key, env_name in _TOML_ENV_MAP:
+        sec_data = toml_cfg.get(section)
+        if not isinstance(sec_data, dict):
+            continue
+        val = sec_data.get(key)
+        if val is None or val == "":
+            continue
+        if env_name not in os.environ:
+            sval = str(val)
+            os.environ[env_name] = sval
+            applied[env_name] = sval
+    return applied
+
+
+def get_studio_config(search_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Return effective C64U Studio config layered: defaults < studio_settings.json < c64u_studio.toml < env."""
+    cfg: Dict[str, Any] = {
+        "c64u_host": "c64u.local",
+        "c64u_port": 80,
+        "c64u_timeout": 10.0,
+        "c64u_retries": 3,
+        "vice_host": "127.0.0.1",
+        "vice_port": 6502,
+        "vice_bin": None,
+        "ftp_server_port": 2121,
+    }
+
+    settings = load_studio_settings()
+    if settings:
+        for k in ("c64u_host", "c64u_port", "c64u_timeout", "c64u_retries", "vice_host", "vice_port", "vice_bin", "ftp_server_port"):
+            if settings.get(k) not in (None, ""):
+                cfg[k] = settings[k]
+
+    toml_cfg = load_toml_config(search_dir=search_dir)
+    if toml_cfg:
+        c64u_sec = toml_cfg.get("c64u") if isinstance(toml_cfg.get("c64u"), dict) else {}
+        vice_sec = toml_cfg.get("vice") if isinstance(toml_cfg.get("vice"), dict) else {}
+        ftp_sec = toml_cfg.get("ftp") if isinstance(toml_cfg.get("ftp"), dict) else {}
+        if c64u_sec.get("host"):
+            cfg["c64u_host"] = str(c64u_sec["host"])
+        if c64u_sec.get("port") is not None:
+            cfg["c64u_port"] = int(c64u_sec["port"])
+        if c64u_sec.get("timeout") is not None:
+            cfg["c64u_timeout"] = float(c64u_sec["timeout"])
+        if c64u_sec.get("retries") is not None:
+            cfg["c64u_retries"] = int(c64u_sec["retries"])
+        if vice_sec.get("host"):
+            cfg["vice_host"] = str(vice_sec["host"])
+        if vice_sec.get("port") is not None:
+            cfg["vice_port"] = int(vice_sec["port"])
+        if vice_sec.get("binary") or vice_sec.get("bin"):
+            cfg["vice_bin"] = str(vice_sec.get("binary") or vice_sec.get("bin"))
+        if ftp_sec.get("server_port") is not None:
+            cfg["ftp_server_port"] = int(ftp_sec["server_port"])
+        cfg["toml"] = toml_cfg
+
+    if os.getenv("C64U_HOST"):
+        cfg["c64u_host"] = os.environ["C64U_HOST"]
+    if os.getenv("C64U_PORT"):
+        try:
+            cfg["c64u_port"] = int(os.environ["C64U_PORT"])
+        except ValueError:
+            pass
+    if os.getenv("C64U_TIMEOUT"):
+        try:
+            cfg["c64u_timeout"] = float(os.environ["C64U_TIMEOUT"])
+        except ValueError:
+            pass
+    if os.getenv("C64U_RETRIES"):
+        try:
+            cfg["c64u_retries"] = int(os.environ["C64U_RETRIES"])
+        except ValueError:
+            pass
+    if os.getenv("VICE_HOST"):
+        cfg["vice_host"] = os.environ["VICE_HOST"]
+    if os.getenv("VICE_PORT"):
+        try:
+            cfg["vice_port"] = int(os.environ["VICE_PORT"])
+        except ValueError:
+            pass
+    if os.getenv("VICE_BIN"):
+        cfg["vice_bin"] = os.environ["VICE_BIN"]
+    if os.getenv("C64U_FTP_SERVER_PORT"):
+        try:
+            cfg["ftp_server_port"] = int(os.environ["C64U_FTP_SERVER_PORT"])
+        except ValueError:
+            pass
+
+    return cfg
+
+
 def load_env(env_path: Optional[Path] = None) -> Dict[str, str]:
     """
-    Load environment variables from a .env file into os.environ if not already present.
-    Returns the dictionary of loaded key-value pairs.
+    Load environment variables from a .env file (and unset defaults from c64u_studio.toml)
+    into os.environ if not already present. Returns the dictionary of loaded key-value pairs.
     """
     if env_path is None:
         for root in _search_roots():
@@ -124,30 +303,32 @@ def load_env(env_path: Optional[Path] = None) -> Dict[str, str]:
                 break
 
     loaded: Dict[str, str] = {}
-    if not env_path or not env_path.exists():
-        return loaded
+    if env_path and env_path.exists():
+        try:
+            lines = env_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            for line in lines:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip()
+                    # Remove enclosing quotes if present
+                    if len(val) >= 2 and (
+                        (val.startswith('"') and val.endswith('"'))
+                        or (val.startswith("'") and val.endswith("'"))
+                    ):
+                        val = val[1:-1]
+                    if key and key not in os.environ:
+                        os.environ[key] = val
+                        loaded[key] = val
+        except Exception:
+            pass
 
-    try:
-        lines = env_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        for line in lines:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" in line:
-                key, val = line.split("=", 1)
-                key = key.strip()
-                val = val.strip()
-                # Remove enclosing quotes if present
-                if len(val) >= 2 and (
-                    (val.startswith('"') and val.endswith('"'))
-                    or (val.startswith("'") and val.endswith("'"))
-                ):
-                    val = val[1:-1]
-                if key and key not in os.environ:
-                    os.environ[key] = val
-                    loaded[key] = val
-    except Exception:
-        pass
+    toml_cfg = load_toml_config()
+    if toml_cfg:
+        loaded.update(_apply_toml_defaults_to_env(toml_cfg))
 
     return loaded
 

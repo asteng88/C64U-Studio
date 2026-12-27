@@ -121,7 +121,7 @@ sudo pacman -S --needed \
 3. Launch via `./c64u-studio.sh` or `~/Applications/C64U-Studio.command` (or `C64U-Studio.app` when using the macOS bundle).
 
 ### Windows 10 / 11
-- Run `install.ps1` (or `setup.ps1` inside a cloned repository), which configures Python 3.10+, Java 17 JRE (portable or via `winget`), KickAssembler, and Oscar64 automatically.
+- Run `install.ps1` (or `setup.ps1` inside a cloned repository), which configures Python 3.11+, Java 17 JRE (portable or via `winget`), KickAssembler, and Oscar64 automatically.
 - Launch via **Start Menu → C64U Studio**, `C64U-Studio.exe`, or `C64U-Studio.bat`.
 
 ---

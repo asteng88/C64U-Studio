@@ -37,6 +37,7 @@ from .branch_viewer import (
 )
 from .client import (
     MIN_RECOMMENDED_FIRMWARE,
+    AsyncC64UClient,
     C64UClient,
     C64UClientError,
     FirmwareStatus,
@@ -56,6 +57,7 @@ from .crt import (
     save_prg_to_crt,
 )
 from .d64 import asm_to_d64, create_d64, read_d64, save_prg_to_d64
+from .d81 import D81Disk, D81Entry, asm_to_d81, create_d81, read_d81, read_d81_file, save_prg_to_d81
 from .debugger import (
     BreakpointEntry,
     DebugSession,
@@ -95,6 +97,13 @@ from .monitor_sync import (
     extract_breakpoints_from_source,
     sync_monitor_session,
 )
+from .pipeline import (
+    ArtifactPackagingResult,
+    PipelineDeployResult,
+    package_artifacts_parallel,
+    run_compile_and_deploy_parallel,
+    run_pipeline_sync,
+)
 from .raster_profiler import (
     RasterProfileReport,
     RasterSegmentProfile,
@@ -127,10 +136,20 @@ from .symbols import (
 )
 from .tap import asm_to_tap, prg_to_tap, save_prg_to_tap
 from .title_config import TitleConfig, infer_title_config, parse_title_cfg, write_title_config
+from .vice_client import (
+    AsyncViceMonitorClient,
+    ViceDeployClient,
+    ViceMonitorError,
+    find_vice_binary,
+    launch_vice_monitor,
+)
 
 __all__ = [
+    "ArtifactPackagingResult",
+    "AsyncC64UClient",
     "AsyncJobManager",
     "AsyncJobRecord",
+    "AsyncViceMonitorClient",
     "BASIC_LOAD_ADDR",
     "BASIC_V2_TOKENS",
     "BasicBuildResult",
@@ -144,6 +163,8 @@ __all__ = [
     "C64UFTPDeployError",
     "C64UFTPDeployer",
     "CrossCompiler",
+    "D81Disk",
+    "D81Entry",
     "DEFAULT_C64_GITIGNORE",
     "DEFAULT_C64U_FTP_DIR",
     "DEFAULT_C64U_FTP_PORT",
@@ -168,6 +189,7 @@ __all__ = [
     "OptimizationHint",
     "OptimizationReport",
     "PETSCII_CONTROL_TAGS",
+    "PipelineDeployResult",
     "RasterProfileReport",
     "RasterSegmentProfile",
     "ReleasePackageResult",
@@ -178,12 +200,15 @@ __all__ = [
     "SpriteTool",
     "TitleConfig",
     "TraceEntry",
+    "ViceDeployClient",
+    "ViceMonitorError",
     "analyze_assembly",
     "analyze_branches",
     "apply_all_safe_fixes",
     "apply_optimization_fix",
     "asm_to_crt",
     "asm_to_d64",
+    "asm_to_d81",
     "asm_to_tap",
     "append_build_error",
     "available_cycles_for_line",
@@ -198,6 +223,7 @@ __all__ = [
     "create_commodore_logo_sprite",
     "create_crt",
     "create_d64",
+    "create_d81",
     "crt_header",
     "deploy_to_c64u_ftp",
     "detokenize_basic_prg",
@@ -206,6 +232,7 @@ __all__ = [
     "export_vice_symbols",
     "extract_breakpoints_from_source",
     "filter_symbols",
+    "find_vice_binary",
     "format_monitor_table",
     "format_screen",
     "get_build_error_log_path",
@@ -214,8 +241,10 @@ __all__ = [
     "is_bad_line",
     "is_lan_ip",
     "is_pbasic_source",
+    "launch_vice_monitor",
     "load_symbols_for_project",
     "normalize_github_remote_input",
+    "package_artifacts_parallel",
     "package_release",
     "parse_firmware_version",
     "parse_symbol_file",
@@ -230,11 +259,16 @@ __all__ = [
     "profile_source_file",
     "read_crt",
     "read_d64",
+    "read_d81",
+    "read_d81_file",
     "remote_url_to_https_web_url",
     "renumber_basic",
+    "run_compile_and_deploy_parallel",
+    "run_pipeline_sync",
     "save_basic_to_prg",
     "save_prg_to_crt",
     "save_prg_to_d64",
+    "save_prg_to_d81",
     "save_prg_to_tap",
     "screen_code_to_ascii",
     "suggest_commit_message",

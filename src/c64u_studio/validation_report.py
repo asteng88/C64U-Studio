@@ -21,7 +21,17 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Protocol, Tuple, Union
+
+
+class DeployTargetProtocol(Protocol):
+    """Duck-typed deployment target implemented by both `C64UClient` and `ViceDeployClient`."""
+
+    host: str
+    port: int
+
+    def get_info(self) -> Dict[str, Any]: ...
+    def read_memory(self, address: int, length: int) -> bytes: ...
 
 from .client import C64UClient, check_firmware_version
 from .compiler import CompilationResult
@@ -71,7 +81,8 @@ class DeploymentValidationReport:
     end_address: Optional[int] = None
     prg_sha256: str = ""
     compiler_output: str = ""
-    # 2. C64U Connection & Firmware details
+    # 2. C64U / VICE Target Connection & Firmware details
+    target_kind: str = "c64u"
     c64u_connected: bool = False
     c64u_host: str = ""
     c64u_port: int = 80
@@ -118,6 +129,7 @@ class DeploymentValidationReport:
             "end_address": self.end_address,
             "prg_sha256": self.prg_sha256,
             "c64u_connected": self.c64u_connected,
+            "target_kind": self.target_kind,
             "c64u_host": self.c64u_host,
             "c64u_port": self.c64u_port,
             "firmware_version": self.firmware_version,
@@ -164,12 +176,18 @@ class DeploymentValidationReport:
         elif not self.compilation_success:
             lines.append(f"    * Compiler Error: {self.compiler_output.strip() or 'Unknown error'}")
 
-        # 2. C64U Connection & Firmware Details
+        # 2. C64U / VICE Target Connection & Firmware Details
         conn_icon = "ONLINE" if self.c64u_connected else "OFFLINE"
-        lines.append(f"[2] C64U CONNECTION & FIRMWARE: {conn_icon}")
-        lines.append(
-            f"    * Endpoint      : http://{self.c64u_host}:{self.c64u_port} | Firmware: {self.firmware_version}"
-        )
+        if self.target_kind == "vice":
+            lines.append(f"[2] VICE EMULATOR CONNECTION: {conn_icon}")
+            lines.append(
+                f"    * Target: VICE {self.firmware_version} ({self.c64u_host}:{self.c64u_port})"
+            )
+        else:
+            lines.append(f"[2] C64U CONNECTION & FIRMWARE: {conn_icon}")
+            lines.append(
+                f"    * Endpoint      : http://{self.c64u_host}:{self.c64u_port} | Firmware: {self.firmware_version}"
+            )
         if self.firmware_warning:
             lines.append(f"    * WARNING       : {self.firmware_warning}")
         if self.device_info:
@@ -277,7 +295,7 @@ def _decode_row_ascii(screen_mem: bytes, row: int) -> str:
     return "".join(screen_code_to_ascii(b) for b in row_bytes).rstrip()
 
 
-def _capture_registers(client: C64UClient) -> Dict[str, str]:
+def _capture_registers(client: DeployTargetProtocol) -> Dict[str, str]:
     """Read and decode key C64 hardware and OS registers via non-invasive DMA reads."""
     regs: Dict[str, str] = {}
 
@@ -434,7 +452,7 @@ class DeploymentValidator:
 
     def validate_deployment(
         self,
-        client: C64UClient,
+        client: DeployTargetProtocol,
         source_name: str,
         prg_path: Optional[Union[str, Path]] = None,
         compilation_result: Optional[CompilationResult] = None,
@@ -478,6 +496,7 @@ class DeploymentValidator:
                 end_addr = load_addr + payload_size
                 entry_addr = extract_basic_sys_entry(raw_prg) or load_addr
 
+        client_kind = str(getattr(client, "target_kind", "c64u") or "c64u").lower()
         report = DeploymentValidationReport(
             timestamp=now_str,
             source_name=source_name,
@@ -490,6 +509,7 @@ class DeploymentValidator:
             end_address=end_addr,
             prg_sha256=prg_hash,
             compiler_output=comp_out,
+            target_kind=client_kind,
             c64u_host=client.host,
             c64u_port=client.port,
             execution_mode=execution_mode,
@@ -498,14 +518,20 @@ class DeploymentValidator:
             execution_error=execution_error,
         )
 
-        # Query C64U device/firmware info
+        # Query C64U / VICE device & version info
         try:
             info = client.get_info()
             report.c64u_connected = True
             report.device_info = dict(info) if isinstance(info, dict) else {"info": str(info)}
-            fw = check_firmware_version(report.device_info)
-            report.firmware_version = fw.raw_version if fw.raw_version != "UNKNOWN" else "ONLINE"
-            report.firmware_warning = fw.warning_message
+            product_str = str(report.device_info.get("product", "")).lower()
+            if client_kind == "vice" or "vice" in product_str:
+                report.target_kind = "vice"
+                report.firmware_version = str(report.device_info.get("version") or "3.11")
+                report.firmware_warning = None
+            else:
+                fw = check_firmware_version(report.device_info)
+                report.firmware_version = fw.raw_version if fw.raw_version != "UNKNOWN" else "ONLINE"
+                report.firmware_warning = fw.warning_message
         except Exception as exc:
             report.c64u_connected = False
             if not report.execution_error:

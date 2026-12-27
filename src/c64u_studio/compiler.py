@@ -68,6 +68,7 @@ class CompilationResult:
     output_d64: Optional[Path] = None
     output_crt: Optional[Path] = None
     output_cfg: Optional[Path] = None
+    output_d81: Optional[Path] = None
     error_message: Optional[str] = None
 
     def to_tap(self, tap_path: Optional[Union[str, Path]] = None, tape_name: Optional[str] = None) -> Optional[Path]:
@@ -89,9 +90,23 @@ class CompilationResult:
         if not self.success or not self.output_prg or not self.output_prg.exists():
             return None
         from .d64 import save_prg_to_d64
-        d64 = save_prg_to_d64(self.output_prg, d64_path=d64_path, disk_name=disk_name, disk_id=disk_id)
+        d64 = save_prg_to_d64(self.output_prg, d64_path=d64_path, disk_name=disk_name, disk_id=disk_id, write_cfg=True)
         self.output_d64 = d64
         return d64
+
+    def to_d81(
+        self,
+        d81_path: Optional[Union[str, Path]] = None,
+        disk_name: Optional[str] = None,
+        disk_id: str = "3D",
+    ) -> Optional[Path]:
+        """Package the compiled PRG binary into a 1581 .d81 disk image (+ 1581 .cfg)."""
+        if not self.success or not self.output_prg or not self.output_prg.exists():
+            return None
+        from .d81 import save_prg_to_d81
+        d81 = save_prg_to_d81(self.output_prg, d81_path=d81_path, disk_name=disk_name, disk_id=disk_id, write_cfg=True)
+        self.output_d81 = d81
+        return d81
 
     def to_crt(
         self,

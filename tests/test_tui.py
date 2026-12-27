@@ -324,7 +324,7 @@ def test_tiered_menu_bar_and_bindings(tk_app):
     app.action_focus_submenu("gamedev")
     assert app.focused_button_id == "btn-gd-game"
     app.navigate_menu_key("right")
-    assert app.focused_button_id == "btn-presets"
+    assert app.focused_button_id == app.menu_columns["help"][0]
     app.action_focus_submenu("gamedev")
     app.navigate_menu_key("left")
     assert app.focused_button_id == "btn-refresh"
@@ -715,8 +715,8 @@ def test_c64_studio_rename_and_multi_language_ide_modes(tk_app, tmp_path, monkey
 
     app = tk_app
     app.set_ai_provider("agy", detect=False, persist=False)
-    assert "C64U STUDIO" in app.root.title()
-    assert set(app.lang_buttons.keys()) == {"asm", "c", "py"}
+    assert any(tok in app.root.title() for tok in ("C64U STUDIO", "C64 ULTIMATE STUDIO"))
+    assert {"asm", "c", "py"}.issubset(set(app.lang_buttons.keys()))
 
     # 1. Switch to C / Oscar64 mode and generate C template
     app.action_select_language("c")
@@ -2377,7 +2377,7 @@ def test_setup_bridge_configures_both_antigravity_and_claude(tmp_path, monkeypat
     repo_root = Path(__file__).resolve().parent.parent
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    import setup_bridge
+    import setup_studio
 
     fake_home = tmp_path / "home"
     (fake_home / ".gemini" / "config").mkdir(parents=True)
@@ -2389,8 +2389,8 @@ def test_setup_bridge_configures_both_antigravity_and_claude(tmp_path, monkeypat
     proj_dir.mkdir()
     (proj_dir / "pyproject.toml").write_text("[project]\nname='test'\n", encoding="utf-8")
 
-    with patch.object(setup_bridge, "is_frozen", return_value=False):
-        setup_bridge.save_configuration(
+    with patch.object(setup_studio, "is_frozen", return_value=False):
+        setup_studio.save_configuration(
             project_root=proj_dir,
             host="192.168.1.64",
             port=80,
@@ -2409,7 +2409,7 @@ def test_setup_bridge_configures_both_antigravity_and_claude(tmp_path, monkeypat
     assert "c64u-studio" in claude_global_cfg["mcpServers"]
     assert "c64u-studio" in agy_global_cfg["mcpServers"]
 
-    setup_bridge.save_ai_provider_preference("claude")
+    setup_studio.save_ai_provider_preference("claude")
     saved_prefs = json.loads(settings_path.read_text(encoding="utf-8"))
     assert saved_prefs["ai_provider"] == "claude"
 

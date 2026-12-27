@@ -21,7 +21,7 @@ import socket
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from pyftpdlib.authorizers import DummyAuthorizer
 from pyftpdlib.handlers import FTPHandler
@@ -29,6 +29,7 @@ from pyftpdlib.servers import FTPServer
 
 DEFAULT_FTP_BIND_HOST = "0.0.0.0"
 DEFAULT_FTP_PORT = 2121
+BUILD_ARTIFACT_SUFFIXES: Tuple[str, ...] = (".prg", ".d64", ".d81", ".crt", ".tap", ".sid", ".cfg")
 DEFAULT_LAN_NETWORKS: Tuple[ipaddress._BaseNetwork, ...] = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -224,6 +225,48 @@ class C64StudioFTPServer:
         self.stop()
         return self.start(root_dir=root_dir)
 
+    def set_root_dir(self, new_root: Union[str, Path]) -> FTPServerStatus:
+        """Switch the served build-output folder, restarting cleanly if already running."""
+        target = Path(new_root).resolve()
+        if not target.is_dir():
+            raise FileNotFoundError(f"FTP serve directory does not exist: {target}")
+        if self.is_running:
+            if target == self.root_dir:
+                return self.status()
+            return self.restart(target)
+        self.root_dir = target
+        return self.status()
+
+    def list_build_artifacts(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """List deployable build artifacts in ``root_dir`` sorted newest-first for C64U 1.2.1 FTP pickup."""
+        if not self.root_dir.is_dir():
+            return []
+        st = self.status()
+        base_url = st.url.rstrip("/")
+        items: List[Dict[str, Any]] = []
+        for entry in self.root_dir.iterdir():
+            if not entry.is_file():
+                continue
+            sfx = entry.suffix.lower()
+            if sfx not in BUILD_ARTIFACT_SUFFIXES:
+                continue
+            try:
+                stat = entry.stat()
+            except OSError:
+                continue
+            items.append(
+                {
+                    "name": entry.name,
+                    "path": str(entry),
+                    "size": stat.st_size,
+                    "mtime": stat.st_mtime,
+                    "suffix": sfx,
+                    "ftp_url": f"{base_url}/{entry.name}",
+                }
+            )
+        items.sort(key=lambda d: d["mtime"], reverse=True)
+        return items[: max(1, int(limit))]
+
     def __enter__(self) -> "C64StudioFTPServer":
         self.start()
         return self
@@ -233,6 +276,7 @@ class C64StudioFTPServer:
 
 
 __all__ = [
+    "BUILD_ARTIFACT_SUFFIXES",
     "C64StudioFTPServer",
     "DEFAULT_FTP_BIND_HOST",
     "DEFAULT_FTP_PORT",

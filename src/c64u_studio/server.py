@@ -80,6 +80,20 @@ def create_tool_definitions() -> List[Dict[str, Any]]:
                         "enum": ["auto", "kickass", "acme", "oscar64", "cc65"],
                         "default": "auto",
                         "description": "Cross-assembler or C compiler to invoke ('kickass', 'acme', 'oscar64', 'cc65', or 'auto'). Defaults to auto-detection based on file extension and syntax."
+                    },
+                    "target": {
+                        "type": "string",
+                        "enum": ["c64u", "vice"],
+                        "default": "c64u",
+                        "description": "Deploy target: physical 'c64u' hardware (default) or local 'vice' 3.11 binary monitor."
+                    },
+                    "vice_host": {
+                        "type": "string",
+                        "description": "Optional VICE binary monitor host (defaults to VICE_HOST or 127.0.0.1)."
+                    },
+                    "vice_port": {
+                        "type": "integer",
+                        "description": "Optional VICE binary monitor port (defaults to VICE_PORT or 6502)."
                     }
                 },
                 "required": ["source_path"]
@@ -87,13 +101,27 @@ def create_tool_definitions() -> List[Dict[str, Any]]:
         },
         {
             "name": "c64_run_binary",
-            "description": "Uploads and executes an existing compiled .prg or .crt binary directly onto the C64U hardware via DMA/REST.",
+            "description": "Uploads and executes an existing compiled .prg, .crt, .d64, or .d81 binary onto C64U hardware or a VICE 3.11 binary monitor target.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "prg_path": {
                         "type": "string",
-                        "description": "Path to the .prg or .crt file."
+                        "description": "Path to the .prg, .crt, .d64, or .d81 file."
+                    },
+                    "target": {
+                        "type": "string",
+                        "enum": ["c64u", "vice"],
+                        "default": "c64u",
+                        "description": "Deploy target: 'c64u' (default) or 'vice' 3.11 binary monitor."
+                    },
+                    "vice_host": {
+                        "type": "string",
+                        "description": "Optional VICE binary monitor host (defaults to 127.0.0.1)."
+                    },
+                    "vice_port": {
+                        "type": "integer",
+                        "description": "Optional VICE binary monitor port (defaults to 6502)."
                     }
                 },
                 "required": ["prg_path"]
@@ -452,6 +480,33 @@ def create_tool_definitions() -> List[Dict[str, Any]]:
             }
         },
         {
+            "name": "c64_ftp_server",
+            "description": "Start, stop, or inspect the read-only pyftpdlib LAN FTP build-output server so C64 Ultimate Firmware 1.2.1's FTP client can load .prg, .d64, .d81, .crt, and .cfg files straight from the menu.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["start", "stop", "status"],
+                        "default": "status",
+                        "description": "Server control action."
+                    },
+                    "root_dir": {
+                        "type": "string",
+                        "description": "Build output directory to serve (used on start or to switch directory)."
+                    },
+                    "port": {
+                        "type": "integer",
+                        "description": "Optional TCP port (default 2121; 0 picks an ephemeral port)."
+                    },
+                    "host": {
+                        "type": "string",
+                        "description": "Optional bind host (default 0.0.0.0)."
+                    }
+                }
+            }
+        },
+        {
             "name": "c64_status",
             "description": "Checks connectivity and retrieves firmware and device information from the C64U hardware, warning if firmware is below 1.2.1.",
             "inputSchema": {
@@ -489,6 +544,20 @@ class MCPServerHandler:
         self.compiler = compiler or CrossCompiler()
         self.validator = validator or DeploymentValidator()
         self.job_manager = job_manager or AsyncJobManager()
+        self._ftp_server: Optional[Any] = None
+
+    def _resolve_target_client(self, args: Dict[str, Any]) -> tuple[Any, bool]:
+        """Return `(client, should_close)` for either `c64u` (default) or `vice` target."""
+        target = str(args.get("target") or "c64u").strip().lower()
+        if target == "vice":
+            from .vice_client import ViceDeployClient
+
+            vc = ViceDeployClient(
+                host=args.get("vice_host"),
+                port=int(args["vice_port"]) if args.get("vice_port") is not None else None,
+            )
+            return vc, True
+        return self.client, False
 
     def execute_tool(self, name: str, args: Dict[str, Any]) -> str:
         """Route tool calls to appropriate backend methods."""
@@ -497,53 +566,60 @@ class MCPServerHandler:
                 src_path = args.get("source_path")
                 src_obj = Path(src_path) if src_path else None
                 assembler = args.get("assembler", "auto")
+                target_label = str(args.get("target") or "c64u").upper()
                 emit_studio_bridge_event(
                     "start",
                     name,
-                    summary=f"Building & DMA-running {src_obj.name if src_obj else 'source'} ({assembler})",
+                    summary=f"Building & running {src_obj.name if src_obj else 'source'} ({assembler}) -> {target_label}",
                     source_path=src_obj if (src_obj and src_obj.exists()) else None,
                 )
-                result = self.compiler.compile(src_path, assembler=assembler)
-                if not result.success:
+                target_client, should_close = self._resolve_target_client(args)
+                try:
+                    result = self.compiler.compile(src_path, assembler=assembler)
+                    if not result.success:
+                        report = self.validator.validate_deployment(
+                            client=target_client,
+                            source_name=Path(src_path).name if src_path else "UNKNOWN",
+                            compilation_result=result,
+                            assembler_used=assembler,
+                            execution_mode="VICE_BM" if target_label == "VICE" else "DMA_RUN",
+                            load_and_exec_success=False,
+                        )
+                        emit_studio_bridge_event(
+                            "done",
+                            name,
+                            ok=False,
+                            summary=f"Compilation failed for {src_obj.name if src_obj else 'source'}: {result.error_message or 'error'}",
+                            source_path=src_obj if (src_obj and src_obj.exists()) else None,
+                        )
+                        return (
+                            f"❌ Compilation Failed:\n{result.error_message or result.stderr or result.stdout}\n\n"
+                            f"{report.format_report(include_full_screen=False)}"
+                        )
+
+                    res = target_client.run_prg(result.output_prg)
+                    exec_mode = "VICE_BM" if target_label == "VICE" else "DMA_RUN"
                     report = self.validator.validate_deployment(
-                        client=self.client,
-                        source_name=Path(src_path).name if src_path else "UNKNOWN",
+                        client=target_client,
+                        source_name=Path(src_path).name,
+                        prg_path=result.output_prg,
+                        source_path=src_obj if (src_obj and src_obj.exists()) else None,
                         compilation_result=result,
                         assembler_used=assembler,
-                        execution_mode="DMA_RUN",
-                        load_and_exec_success=False,
+                        execution_mode=exec_mode,
+                        load_and_exec_success=True,
+                        runner_response=str(res),
                     )
-                    emit_studio_bridge_event(
-                        "done",
-                        name,
-                        ok=False,
-                        summary=f"Compilation failed for {src_obj.name if src_obj else 'source'}: {result.error_message or 'error'}",
-                        source_path=src_obj if (src_obj and src_obj.exists()) else None,
-                    )
-                    return (
-                        f"❌ Compilation Failed:\n{result.error_message or result.stderr or result.stdout}\n\n"
-                        f"{report.format_report(include_full_screen=False)}"
-                    )
-
-                res = self.client.run_prg(result.output_prg)
-                report = self.validator.validate_deployment(
-                    client=self.client,
-                    source_name=Path(src_path).name,
-                    prg_path=result.output_prg,
-                    source_path=src_obj if (src_obj and src_obj.exists()) else None,
-                    compilation_result=result,
-                    assembler_used=assembler,
-                    execution_mode="DMA_RUN",
-                    load_and_exec_success=True,
-                    runner_response=str(res),
-                )
+                finally:
+                    if should_close:
+                        target_client.close()
                 emit_studio_bridge_event(
                     "done",
                     name,
                     ok=True,
                     summary=(
                         f"Built {Path(src_path).name} -> {result.output_prg.name} "
-                        f"({report.prg_size_bytes} bytes) & DMA launched on C64U"
+                        f"({report.prg_size_bytes} bytes) & launched on {target_label}"
                     ),
                     source_path=src_obj if (src_obj and src_obj.exists()) else None,
                     prg_path=result.output_prg,
@@ -555,7 +631,7 @@ class MCPServerHandler:
                 )
                 return (
                     f"✅ Successfully compiled {Path(src_path).name} to {result.output_prg.name} "
-                    f"({report.prg_size_bytes} bytes) and launched on C64U via DMA.{cfg_note}\n"
+                    f"({report.prg_size_bytes} bytes) and launched on {target_label}.{cfg_note}\n"
                     f"Runner Response: {res}\n\n"
                     f"{report.format_report(include_full_screen=True)}"
                 )
@@ -564,31 +640,44 @@ class MCPServerHandler:
                 bin_path = Path(args.get("prg_path"))
                 if not bin_path.exists():
                     return f"❌ File not found: {bin_path}"
-                is_crt = bin_path.suffix.lower() == ".crt"
+                sfx = bin_path.suffix.lower()
+                is_crt = sfx == ".crt"
+                is_disk = sfx in (".d64", ".d81")
+                target_label = str(args.get("target") or "c64u").upper()
                 emit_studio_bridge_event(
                     "start",
                     name,
-                    summary=f"Uploading {bin_path.name} to C64U",
+                    summary=f"Uploading {bin_path.name} to {target_label}",
                     prg_path=bin_path,
                 )
-                res = self.client.run_crt(bin_path) if is_crt else self.client.run_prg(bin_path)
-                report = self.validator.validate_deployment(
-                    client=self.client,
-                    source_name=bin_path.name,
-                    prg_path=bin_path,
-                    execution_mode="CRT_RUN" if is_crt else "DMA_RUN",
-                    load_and_exec_success=True,
-                    runner_response=str(res),
-                )
+                target_client, should_close = self._resolve_target_client(args)
+                try:
+                    if target_label == "VICE":
+                        res = target_client.autostart(bin_path, run=True) if (is_crt or is_disk) else target_client.run_prg(bin_path)
+                        exec_mode = "VICE_BM"
+                    else:
+                        res = target_client.run_crt(bin_path) if is_crt else target_client.run_prg(bin_path)
+                        exec_mode = "CRT_RUN" if is_crt else "DMA_RUN"
+                    report = self.validator.validate_deployment(
+                        client=target_client,
+                        source_name=bin_path.name,
+                        prg_path=bin_path,
+                        execution_mode=exec_mode,
+                        load_and_exec_success=True,
+                        runner_response=str(res),
+                    )
+                finally:
+                    if should_close:
+                        target_client.close()
                 emit_studio_bridge_event(
                     "done",
                     name,
                     ok=True,
-                    summary=f"Executed {bin_path.name} on C64U",
+                    summary=f"Executed {bin_path.name} on {target_label}",
                     prg_path=bin_path,
                 )
                 return (
-                    f"✅ Executed {bin_path.name} on C64U: {res}\n\n"
+                    f"✅ Executed {bin_path.name} on {target_label}: {res}\n\n"
                     f"{report.format_report(include_full_screen=True)}"
                 )
 
@@ -884,6 +973,52 @@ class MCPServerHandler:
                     prg_path=res.mon_path,
                 )
                 return f"✅ {res.summary()}\n\n{res.script_text}"
+
+            elif name == "c64_ftp_server":
+                from .ftp_server import C64StudioFTPServer
+
+                action = str(args.get("action") or "status").strip().lower()
+                if action == "stop":
+                    if self._ftp_server is not None:
+                        self._ftp_server.stop()
+                        self._ftp_server = None
+                    return json.dumps({"running": False, "status": "stopped"}, indent=2)
+                if action == "start":
+                    root_arg = Path(args.get("root_dir") or Path.cwd()).resolve()
+                    if self._ftp_server is not None and self._ftp_server.is_running:
+                        st = self._ftp_server.set_root_dir(root_arg)
+                    else:
+                        srv = C64StudioFTPServer(
+                            root_arg,
+                            host=args.get("host"),
+                            port=int(args["port"]) if args.get("port") is not None else None,
+                            lan_only=True,
+                        )
+                        st = srv.start()
+                        self._ftp_server = srv
+                    return json.dumps(
+                        {
+                            "running": st.running,
+                            "url": st.url,
+                            "root_dir": str(st.root_dir),
+                            "port": st.port,
+                            "artifacts": self._ftp_server.list_build_artifacts(limit=25),
+                        },
+                        indent=2,
+                    )
+                if self._ftp_server is None or not self._ftp_server.is_running:
+                    return json.dumps({"running": False}, indent=2)
+                st = self._ftp_server.status()
+                return json.dumps(
+                    {
+                        "running": st.running,
+                        "url": st.url,
+                        "root_dir": str(st.root_dir),
+                        "port": st.port,
+                        "artifacts": self._ftp_server.list_build_artifacts(limit=25),
+                    },
+                    indent=2,
+                )
 
             elif name == "c64_status":
                 from .client import check_firmware_version

@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import tomllib
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional, Union
 
@@ -39,6 +40,15 @@ TurboControlMode = Literal["Off", "Manual", "U64 Turbo Registers", "TurboEnable 
 FilterResonance = Literal["Low", "High"]
 DigiLevel = Literal["Off", "Low", "Medium", "High"]
 REUSize = Literal["128 KB", "256 KB", "512 KB", "1 MB", "2 MB", "4 MB", "8 MB", "16 MB"]
+DriveType = Literal["1541", "1571", "1581"]
+_DRIVE_TYPE_ALIASES: Dict[str, DriveType] = {
+    "1541": "1541",
+    "d64": "1541",
+    "1571": "1571",
+    "d71": "1571",
+    "1581": "1581",
+    "d81": "1581",
+}
 CartridgePreference = Literal[
     "Auto",
     "None",
@@ -117,9 +127,28 @@ class TitleConfig(BaseModel):
     reu_size: REUSize = "512 KB"
     reu_preload: bool = False
     cartridge_preference: CartridgePreference = "Auto"
+    cartridge_rom: Optional[str] = None
     dma_load_mimics_id: Optional[int] = None
 
+    drive_a_enabled: bool = True
+    drive_a_type: DriveType = "1541"
+    drive_a_bus_id: int = Field(default=8, ge=8, le=11)
+    drive_a_rom: Optional[str] = None
+    drive_b_enabled: bool = False
+    drive_b_type: DriveType = "1541"
+    drive_b_bus_id: int = Field(default=9, ge=8, le=11)
+    soft_iec_enabled: Optional[bool] = None
+
     extra_sections: Dict[str, Dict[str, Union[str, int]]] = Field(default_factory=dict)
+
+    @field_validator("drive_a_type", "drive_b_type", mode="before")
+    @classmethod
+    def _normalize_drive_type(cls, v: Any) -> str:
+        if isinstance(v, str):
+            key = v.strip().lower().lstrip(".")
+            if key in _DRIVE_TYPE_ALIASES:
+                return _DRIVE_TYPE_ALIASES[key]
+        return str(v)
 
     @field_validator("reu_size", mode="before")
     @classmethod
@@ -194,17 +223,38 @@ class TitleConfig(BaseModel):
             "RAM Expansion Unit": "Enabled" if self.reu_enabled else "Disabled",
             "REU Size": self.reu_size,
         }
+        if self.cartridge_rom:
+            cart_sec["Custom Cartridge"] = self.cartridge_rom
         if self.reu_preload:
             cart_sec["REU Preload"] = "Enabled"
         if self.dma_load_mimics_id is not None:
             cart_sec["DMA Load Mimics ID"] = str(self.dma_load_mimics_id)
+
+        drive_a_sec: Dict[str, Union[str, int]] = {
+            "Drive": "Enabled" if self.drive_a_enabled else "Disabled",
+            "Drive Type": self.drive_a_type,
+            "Drive Bus ID": str(self.drive_a_bus_id),
+        }
+        if self.drive_a_rom:
+            drive_a_sec[f"ROM for {self.drive_a_type} mode"] = self.drive_a_rom
 
         sections: Dict[str, Dict[str, Union[str, int]]] = {
             "U64 Specific Settings": u64_sec,
             "C64 and Cartridge Settings": cart_sec,
             "UltiSID Configuration": ultisid_sec,
             "SID Addressing": sid_addr_sec,
+            "Drive A Settings": drive_a_sec,
         }
+        if self.drive_b_enabled:
+            sections["Drive B Settings"] = {
+                "Drive": "Enabled",
+                "Drive Type": self.drive_b_type,
+                "Drive Bus ID": str(self.drive_b_bus_id),
+            }
+        if self.soft_iec_enabled is not None:
+            sections["Software IEC Settings"] = {
+                "IEC Drive": "Enabled" if self.soft_iec_enabled else "Disabled",
+            }
         for sec_name, items in self.extra_sections.items():
             merged = dict(sections.get(sec_name, {}))
             merged.update(items)
@@ -368,7 +418,82 @@ def _extract_source_directives(source_text: str) -> Dict[str, Any]:
                     if cv.lower() == cand.lower():
                         overrides["cartridge_preference"] = cand
                         break
+            elif k in ("drive", "drive_a", "drive_type", "drive_a_type"):
+                dv = v.strip().lower().lstrip(".")
+                if dv in _DRIVE_TYPE_ALIASES:
+                    overrides["drive_a_enabled"] = True
+                    overrides["drive_a_type"] = _DRIVE_TYPE_ALIASES[dv]
+            elif k in ("drive_id", "drive_bus_id", "drive_a_bus_id"):
+                try:
+                    did = int(v)
+                    if 8 <= did <= 11:
+                        overrides["drive_a_bus_id"] = did
+                except ValueError:
+                    pass
+            elif k in ("drive_b", "drive_b_type"):
+                dv = v.strip().lower().lstrip(".")
+                if dv in ("off", "false", "0", "none", "disabled"):
+                    overrides["drive_b_enabled"] = False
+                elif dv in _DRIVE_TYPE_ALIASES:
+                    overrides["drive_b_enabled"] = True
+                    overrides["drive_b_type"] = _DRIVE_TYPE_ALIASES[dv]
     return overrides
+
+
+def _load_toml_title_config(directory: Path) -> Dict[str, Any]:
+    """Load title settings from `c64u_title.toml` or `c64u.toml` using stdlib `tomllib`."""
+    out: Dict[str, Any] = {}
+    for fname in ("c64u_title.toml", "c64u.toml"):
+        cand = directory / fname
+        if not cand.is_file():
+            continue
+        try:
+            raw = tomllib.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+        # Support both flat keys (`video_standard = "PAL"`) and grouped sections
+        for k, v in raw.items():
+            if not isinstance(v, dict):
+                out[k] = v
+        for sec_key in ("title", "c64u", "hardware"):
+            sec = raw.get(sec_key)
+            if isinstance(sec, dict):
+                out.update(sec)
+        sid_sec = raw.get("sid")
+        if isinstance(sid_sec, dict):
+            if "model" in sid_sec:
+                out.setdefault("sid_model", sid_sec["model"])
+            if "address" in sid_sec:
+                out.setdefault("sid_address", sid_sec["address"])
+            for k, v in sid_sec.items():
+                if k.startswith(("sid_", "second_sid_")):
+                    out[k] = v
+        drive_sec = raw.get("drive")
+        if isinstance(drive_sec, dict):
+            if "type" in drive_sec:
+                out.setdefault("drive_a_type", drive_sec["type"])
+            if "bus_id" in drive_sec:
+                out.setdefault("drive_a_bus_id", drive_sec["bus_id"])
+            if "enabled" in drive_sec:
+                out.setdefault("drive_a_enabled", bool(drive_sec["enabled"]))
+            if "rom" in drive_sec:
+                out.setdefault("drive_a_rom", drive_sec["rom"])
+            for k, v in drive_sec.items():
+                if k.startswith(("drive_", "soft_iec_")):
+                    out[k] = v
+        cart_sec = raw.get("cartridge")
+        if isinstance(cart_sec, dict):
+            if "preference" in cart_sec:
+                out.setdefault("cartridge_preference", cart_sec["preference"])
+            if "rom" in cart_sec:
+                out.setdefault("cartridge_rom", cart_sec["rom"])
+            for k, v in cart_sec.items():
+                if k.startswith(("cartridge_", "reu_")):
+                    out[k] = v
+        break
+    return out
 
 
 def infer_title_config(
@@ -380,9 +505,9 @@ def infer_title_config(
 ) -> TitleConfig:
     """
     Build a `TitleConfig` by layering:
-      1. Sensible C64 defaults (6581 @ $D400, Joystick Port 2 Normal, 1 MHz)
+      1. Sensible C64 defaults (6581 @ $D400, Joystick Port 2 Normal, 1 MHz, Drive A 1541)
       2. Source directives & heuristics (`@c64u ...`)
-      3. Sibling `c64u_title.json` if present
+      3. Sibling `c64u_title.json` and `c64u_title.toml` / `c64u.toml` (`tomllib`) if present
       4. `TITLE_CONFIG` dict in `build.py` manifest if present
       5. Explicit caller `overrides`
     """
@@ -404,6 +529,7 @@ def infer_title_config(
                         merged.update(data)
                 except Exception:
                     pass
+            merged.update(_load_toml_title_config(sp.parent))
             merged.setdefault("title", sp.stem.upper())
 
     if manifest_path is not None:
@@ -417,6 +543,7 @@ def infer_title_config(
                         merged.update(data)
                 except Exception:
                     pass
+            merged.update(_load_toml_title_config(mp.parent))
             merged.update(_extract_manifest_title_config(mp))
 
     if title:
@@ -437,24 +564,35 @@ def write_title_config(
     cfg_path: Optional[Union[str, Path]] = None,
 ) -> Path:
     """
-    Write an Ultimate Firmware 3.15 per-title `<stem>.cfg` file next to `artifact_path`.
+    Write an Ultimate Firmware 1.2.1 per-title `<stem>.cfg` file next to `artifact_path`.
 
-    Example: `write_title_config("game_dev/tornado/game/tornado.prg")` writes
-    `game_dev/tornado/game/tornado.cfg`.
+    Automatically configures ``Drive A Settings -> Drive Type=1581`` for ``.d81``
+    disk images (and ``1541`` for ``.d64`` images) when not explicitly overridden.
     """
     target = Path(artifact_path).resolve()
     out_cfg = Path(cfg_path).resolve() if cfg_path else target.with_suffix(".cfg")
+    suffix = target.suffix.lower()
+
+    eff_overrides: Dict[str, Any] = dict(overrides) if overrides else {}
+    if suffix == ".d81" and "drive_a_type" not in eff_overrides:
+        if config is None or config.drive_a_type == "1541":
+            eff_overrides.setdefault("drive_a_enabled", True)
+            eff_overrides.setdefault("drive_a_type", "1581")
+    elif suffix == ".d64" and "drive_a_type" not in eff_overrides:
+        if config is None:
+            eff_overrides.setdefault("drive_a_enabled", True)
+            eff_overrides.setdefault("drive_a_type", "1541")
 
     if config is None:
         config = infer_title_config(
             title=target.stem.upper(),
             source_path=source_path,
             manifest_path=manifest_path,
-            overrides=overrides,
+            overrides=eff_overrides,
         )
-    elif overrides:
+    elif eff_overrides:
         data = config.model_dump()
-        data.update({k: v for k, v in overrides.items() if v is not None})
+        data.update({k: v for k, v in eff_overrides.items() if v is not None})
         config = TitleConfig.model_validate(data)
 
     out_cfg.parent.mkdir(parents=True, exist_ok=True)
@@ -465,6 +603,7 @@ def write_title_config(
 __all__ = [
     "CartridgePreference",
     "DigiLevel",
+    "DriveType",
     "FilterResonance",
     "JoystickPort",
     "JoystickSwapperMode",

@@ -94,9 +94,9 @@ def test_c64_studio_run_script_dispatch(tmp_path: Path) -> None:
 
 
 def test_setup_bridge_downloaders_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import setup_bridge
+    import setup_studio
 
-    monkeypatch.setattr(setup_bridge.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(setup_studio.platform, "system", lambda: "Windows")
 
     jre_zip = _make_zip_bytes({"jdk-17.0.13+11-jre/bin/java.exe": b"fake-java"})
     oscar_zip = _make_zip_bytes({"oscar64-1.32/bin/oscar64.exe": b"fake-oscar64"})
@@ -134,14 +134,14 @@ def test_setup_bridge_downloaders_and_env(tmp_path: Path, monkeypatch: pytest.Mo
             return _FakeResp(oscar_zip)
         raise AssertionError(f"Unexpected URL: {url}")
 
-    monkeypatch.setattr(setup_bridge.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(setup_studio.urllib.request, "urlopen", _fake_urlopen)
 
-    java_bin = setup_bridge.download_and_extract_portable_java(tmp_path / "tools" / "java")
+    java_bin = setup_studio.download_and_extract_portable_java(tmp_path / "tools" / "java")
     assert java_bin is not None
     assert java_bin == (tmp_path / "tools" / "java" / "bin" / "java.exe").resolve()
     assert java_bin.is_file()
 
-    oscar_bin = setup_bridge.download_and_extract_oscar64(tmp_path / "tools" / "oscar64")
+    oscar_bin = setup_studio.download_and_extract_oscar64(tmp_path / "tools" / "oscar64")
     assert oscar_bin is not None
     assert oscar_bin == (tmp_path / "tools" / "oscar64" / "bin" / "oscar64.exe").resolve()
     assert oscar_bin.is_file()
@@ -150,8 +150,8 @@ def test_setup_bridge_downloaders_and_env(tmp_path: Path, monkeypatch: pytest.Mo
     kick_jar.parent.mkdir(parents=True, exist_ok=True)
     kick_jar.write_bytes(b"fake-jar")
 
-    monkeypatch.setattr(setup_bridge, "is_frozen", lambda: True)
-    setup_bridge.save_configuration(
+    monkeypatch.setattr(setup_studio, "is_frozen", lambda: True)
+    setup_studio.save_configuration(
         project_root=tmp_path,
         host="192.168.1.99",
         port=80,
@@ -170,7 +170,7 @@ def test_setup_bridge_downloaders_and_env(tmp_path: Path, monkeypatch: pytest.Mo
 def test_setup_bridge_github_release_staging_and_updater_script(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import setup_bridge
+    import setup_studio
 
     bundle_zip = _make_zip_bytes(
         {
@@ -180,7 +180,7 @@ def test_setup_bridge_github_release_staging_and_updater_script(
         }
     )
 
-    monkeypatch.setattr(setup_bridge, "_download_bytes", lambda url, label: bundle_zip)
+    monkeypatch.setattr(setup_studio, "_download_bytes", lambda url, label: bundle_zip)
 
     release = {
         "tag_name": "v1.2.3",
@@ -192,14 +192,14 @@ def test_setup_bridge_github_release_staging_and_updater_script(
         ],
     }
 
-    staged = setup_bridge.stage_c64_studio_update(tmp_path, release)
+    staged = setup_studio.stage_c64_studio_update(tmp_path, release)
     assert staged is not None
     assert staged["tag"] == "v1.2.3"
     assert (staged["studio_dir"] / "C64-Studio.exe").is_file()
     assert not (staged["studio_dir"] / ".env").exists()
     assert staged["setup_exe"] is not None and staged["setup_exe"].is_file()
 
-    bat_path = setup_bridge.build_windows_updater_script(tmp_path, staged, wait_pid=4242, temp_dir=tmp_path)
+    bat_path = setup_studio.build_windows_updater_script(tmp_path, staged, wait_pid=4242, temp_dir=tmp_path)
     bat_text = bat_path.read_text(encoding="utf-8")
     assert "PID eq 4242" in bat_text
     assert "IMAGENAME eq C64-Studio.exe" in bat_text
@@ -210,13 +210,13 @@ def test_setup_bridge_github_release_staging_and_updater_script(
 
 
 def test_setup_bridge_version_comparison(tmp_path: Path) -> None:
-    import setup_bridge
+    import setup_studio
 
-    assert setup_bridge.is_newer_version("v0.2.0", "0.1.0") is True
-    assert setup_bridge.is_newer_version("v1.10.0", "v1.2.0") is True
-    assert setup_bridge.is_newer_version("v0.1.0", "0.1.0") is False
-    assert setup_bridge.is_newer_version("v0.1.0", "v0.2.0") is False
+    assert setup_studio.is_newer_version("v0.2.0", "0.1.0") is True
+    assert setup_studio.is_newer_version("v1.10.0", "v1.2.0") is True
+    assert setup_studio.is_newer_version("v0.1.0", "0.1.0") is False
+    assert setup_studio.is_newer_version("v0.1.0", "v0.2.0") is False
 
-    assert setup_bridge.get_installed_version(tmp_path) == setup_bridge.APP_VERSION
-    (tmp_path / setup_bridge.VERSION_STAMP_FILE).write_text("v0.2.0\n", encoding="utf-8")
-    assert setup_bridge.get_installed_version(tmp_path) == "v0.2.0"
+    assert setup_studio.get_installed_version(tmp_path) == setup_studio.APP_VERSION
+    (tmp_path / setup_studio.VERSION_STAMP_FILE).write_text("v0.2.0\n", encoding="utf-8")
+    assert setup_studio.get_installed_version(tmp_path) == "v0.2.0"

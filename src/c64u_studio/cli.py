@@ -47,6 +47,99 @@ def _run_ftp_deploy_cli(argv: list[str]) -> None:
         sys.exit(1)
 
 
+def _run_serve_ftp_cli(argv: list[str]) -> None:
+    import time
+
+    from .ftp_server import C64StudioFTPServer, DEFAULT_FTP_BIND_HOST, DEFAULT_FTP_PORT
+
+    ap = argparse.ArgumentParser(
+        prog="c64u-studio serve-ftp",
+        description="Serve a build output folder over read-only LAN FTP (pyftpdlib) for C64U Firmware 1.2.1.",
+    )
+    ap.add_argument("directory", nargs="?", default=".", help="Directory containing .prg/.d64/.d81/.crt/.cfg files")
+    ap.add_argument("--host", default=DEFAULT_FTP_BIND_HOST, help=f"Bind address (default: {DEFAULT_FTP_BIND_HOST})")
+    ap.add_argument("--port", type=int, default=DEFAULT_FTP_PORT, help=f"FTP port (default: {DEFAULT_FTP_PORT})")
+    ap.add_argument("--allow-all", action="store_true", help="Allow connections outside private LAN ranges")
+    ns = ap.parse_args(argv)
+
+    srv = C64StudioFTPServer(
+        ns.directory,
+        host=ns.host,
+        port=ns.port,
+        lan_only=not ns.allow_all,
+    )
+    st = srv.start()
+    print(f"C64U Studio FTP Build Server live at {st.url} (serving {st.root_dir})")
+    artifacts = srv.list_build_artifacts(limit=15)
+    if artifacts:
+        print("Available build artifacts:")
+        for item in artifacts:
+            print(f"  - {item['name']} ({item['size']:,} bytes) -> {item['ftp_url']}")
+    print("Press Ctrl+C to stop.")
+    try:
+        while srv.is_running:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.stop()
+
+
+def _run_validate_cli(argv: list[str]) -> None:
+    from pathlib import Path
+
+    from .client import C64UClient
+    from .validation_report import DeploymentValidator
+    from .vice_client import ViceDeployClient
+
+    ap = argparse.ArgumentParser(
+        prog="c64u-studio validate",
+        description="Deploy and run the Deployment Validation Report against C64U hardware or VICE 3.11.",
+    )
+    ap.add_argument("artifact", help="Path to .prg, .d64, .d81, or .crt file")
+    ap.add_argument("--target", choices=("vice", "c64u"), default="vice", help="Deploy target (default: vice)")
+    ap.add_argument("--host", default=None, help="Target host (default: 127.0.0.1 for vice, C64U_HOST for c64u)")
+    ap.add_argument("--port", type=int, default=None, help="Target port (default: 6502 for vice, 80 for c64u)")
+    ap.add_argument("--settle", type=float, default=0.5, help="Settle delay in seconds before reading RAM")
+    ns = ap.parse_args(argv)
+
+    artifact = Path(ns.artifact).resolve()
+    if not artifact.is_file():
+        print(f"Error: artifact not found: {artifact}", file=sys.stderr)
+        sys.exit(1)
+
+    validator = DeploymentValidator()
+    if ns.target == "vice":
+        with ViceDeployClient(host=ns.host, port=ns.port) as vc:
+            sfx = artifact.suffix.lower()
+            res = vc.autostart(artifact, run=True) if sfx in (".d64", ".d81", ".crt") else vc.run_prg(artifact)
+            report = validator.validate_deployment(
+                client=vc,
+                source_name=artifact.name,
+                prg_path=artifact,
+                execution_mode="VICE_BM",
+                load_and_exec_success=True,
+                runner_response=str(res),
+                settle_delay_sec=ns.settle,
+            )
+    else:
+        client = C64UClient(host=ns.host, port=ns.port)
+        sfx = artifact.suffix.lower()
+        res = client.run_crt(artifact) if sfx == ".crt" else client.run_prg(artifact)
+        report = validator.validate_deployment(
+            client=client,
+            source_name=artifact.name,
+            prg_path=artifact,
+            execution_mode="CRT_RUN" if sfx == ".crt" else "DMA_RUN",
+            load_and_exec_success=True,
+            runner_response=str(res),
+            settle_delay_sec=ns.settle,
+        )
+
+    print(report.format_report(include_full_screen=True))
+    sys.exit(0 if report.c64u_connected else 1)
+
+
 def main(argv: Optional[list[str]] = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
 
@@ -60,6 +153,16 @@ def main(argv: Optional[list[str]] = None) -> None:
     # Persistent FTP deploy path (`c64u-studio deploy game.crt --remote-dir /SD/games`)
     if args and args[0].lower() in ("deploy", "ftp-deploy"):
         _run_ftp_deploy_cli(args[1:])
+        return
+
+    # Read-only LAN FTP build-output server (`c64u-studio serve-ftp ./build --port 2121`)
+    if args and args[0].lower() in ("serve-ftp", "ftp-server"):
+        _run_serve_ftp_cli(args[1:])
+        return
+
+    # Hardware-free VICE 3.11 or C64U validation report (`c64u-studio validate game.prg --target vice`)
+    if args and args[0].lower() == "validate":
+        _run_validate_cli(args[1:])
         return
 
     # Subcommand aliases (`c64u-studio c64u-studio`, `c64-studio`, `studio`, `tui`) -> boot into C64U Studio
