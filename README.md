@@ -163,3 +163,28 @@ Click **Link C64U MCP** inside **AI CLI Setup (`Ctrl+K`)** for 1-click registrat
 ## 📜 License
 
 Distributed under the MIT License. See [`LICENSE`](LICENSE) for details.
+
+<!-- ezinstall:start -->
+## Install
+
+**Linux & macOS:**
+```sh
+curl -fsSL https://raw.githubusercontent.com/asteng88/C64U-Studio/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/asteng88/C64U-Studio/main/install.ps1 | iex
+```
+
+### Uninstall
+
+- **Windows:** Settings › Apps › Installed apps › **c64u-studio**, or:
+  ```powershell
+  $env:C64U_STUDIO_UNINSTALL = '1'; irm https://raw.githubusercontent.com/asteng88/C64U-Studio/main/install.ps1 | iex
+  ```
+- **Linux & macOS:**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/asteng88/C64U-Studio/main/install.sh | sh -s -- --uninstall
+  ```
+<!-- ezinstall:end -->
