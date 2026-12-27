@@ -673,7 +673,7 @@ def test_installer_windows_registry_detection_and_gui_update_vs_uninstall(
 def test_studio_completion_popup_on_save_build_and_ai_finish(
     tk_root, isolated_settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from c64u_studio.agy_cli import AgyPromptResult
+    from c64u_studio.agy_cli import AgyPromptResult, AgyStatus
 
     app = C64StudioApp(root=tk_root, skip_boot=True, start_maximized=False)
     tk_root.update_idletasks()
@@ -702,6 +702,11 @@ def test_studio_completion_popup_on_save_build_and_ai_finish(
     assert app._last_completion_popup[0] == "Build Complete"
     assert "hello.prg" in app._last_completion_popup[1]
 
+    monkeypatch.setattr(
+        app.agy,
+        "detect_cli",
+        lambda *_a, **_kw: AgyStatus(installed=True, binary_path=Path("agy"), version="1.0.0", provider="agy"),
+    )
     monkeypatch.setattr(
         app.agy,
         "run_prompt",
@@ -1118,7 +1123,7 @@ def test_macos_basic_readonly_build_and_java_cc65_toolchain_bundling(
     assert mac_cmds and "openjdk" in mac_cmds[0] and "cc65" in mac_cmds[0]
 
     wf_txt = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    for tok in ("setup-java@v4", "jlink", "KickAss.jar", "oscar64", "tools/java/bin/java"):
+    for tok in ("actions/setup-java@", "jlink", "KickAss.jar", "oscar64", "tools/java/bin/java"):
         assert tok in wf_txt
 
 

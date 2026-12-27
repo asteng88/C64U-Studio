@@ -51,6 +51,8 @@ htmlcov/
 # Downloaded tools & archives (our own tools in tools/<subfolder>/ are tracked)
 tools/kickassembler/
 tools/oscar64/
+/KickAss.jar
+/KickAss.cfg
 *.zip
 .c64u_validation/
 .c64u_last_deployment.json

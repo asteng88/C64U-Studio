@@ -6,7 +6,50 @@ on:
   pull_request:
 
 jobs:
+  fetch-kickass:
+    name: Fetch KickAssembler
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download & verify official KickAss.jar
+        run: |
+          set -euo pipefail
+          mkdir -p ka_dl ka_out
+          ok=0
+          for i in 1 2 3 4; do
+            if [ $((i % 2)) -eq 1 ]; then
+              url="https://theweb.dk/KickAssembler/KickAssembler.zip"
+            else
+              url="http://theweb.dk/KickAssembler/KickAssembler.zip"
+            fi
+            if curl -fSL --connect-timeout 20 --max-time 60 -A "Mozilla/5.0 (C64U-Studio-CI)" -o ka_dl/ka.zip "$url"; then
+              rm -rf ka_dl/ex && mkdir -p ka_dl/ex
+              if unzip -qo ka_dl/ka.zip -d ka_dl/ex; then
+                jar="$(find ka_dl/ex -name 'KickAss.jar' -type f | head -n 1)"
+                if [ -n "$jar" ]; then
+                  cp "$jar" ka_out/KickAss.jar
+                  ok=1
+                  break
+                fi
+              fi
+            fi
+            echo "Attempt $i from $url failed; retrying..."
+            sleep $((2 * i))
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "Failed to download valid KickAssembler.zip" >&2
+            exit 1
+          fi
+          ls -lh ka_out/KickAss.jar
+
+      - name: Upload KickAss.jar artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-kickass-jar
+          path: ka_out/KickAss.jar
+          if-no-files-found: error
+
   pytest:
+    needs: fetch-kickass
     strategy:
       fail-fast: false
       matrix:
@@ -25,8 +68,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download verified KickAss.jar into tools/kickassembler
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-kickass-jar
+          path: tools/kickassembler
+
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v7
 
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
