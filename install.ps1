@@ -330,27 +330,27 @@ function Show-Header {
 
 function Show-Intro {
     $pal = New-Object 'Collections.Generic.Dictionary[string, object]'
-    $pal['a'] = @(197, 219, 226); $pal['b'] = @(140, 221, 204); $pal['c'] = @(87, 213, 214)
-    $pal['d'] = @(168, 178, 180); $pal['e'] = @(126, 174, 173); $pal['f'] = @(171, 152, 133)
-    $pal['g'] = @(80, 176, 187); $pal['h'] = @(69, 171, 224); $pal['i'] = @(120, 144, 157)
-    $pal['j'] = @(97, 155, 158); $pal['k'] = @(197, 120, 70); $pal['l'] = @(64, 153, 200)
-    $pal['m'] = @(90, 143, 163); $pal['n'] = @(71, 154, 143); $pal['o'] = @(110, 127, 140)
-    $pal['p'] = @(58, 141, 184); $pal['q'] = @(60, 137, 163); $pal['r'] = @(54, 133, 175)
-    $pal['s'] = @(94, 118, 133); $pal['t'] = @(75, 122, 143); $pal['u'] = @(48, 118, 150)
-    $pal['v'] = @(89, 100, 120); $pal['w'] = @(76, 104, 120); $pal['x'] = @(46, 100, 125)
-    $pal['y'] = @(74, 89, 101); $pal['z'] = @(46, 91, 114); $pal['A'] = @(56, 84, 100)
-    $pal['B'] = @(69, 78, 92); $pal['C'] = @(42, 79, 101); $pal['D'] = @(55, 74, 87)
-    $pal['E'] = @(27, 81, 110); $pal['F'] = @(67, 62, 83); $pal['G'] = @(48, 66, 82)
-    $pal['H'] = @(52, 64, 79); $pal['I'] = @(38, 68, 87); $pal['J'] = @(39, 62, 79)
-    $pal['K'] = @(33, 63, 82); $pal['L'] = @(32, 56, 74); $pal['M'] = @(46, 49, 58)
-    $pal['N'] = @(40, 50, 61); $pal['O'] = @(19, 56, 78); $pal['P'] = @(32, 51, 69)
-    $pal['Q'] = @(30, 47, 65); $pal['R'] = @(28, 45, 62); $pal['S'] = @(40, 41, 49)
-    $pal['T'] = @(22, 43, 64); $pal['U'] = @(28, 41, 58); $pal['V'] = @(24, 37, 53)
-    $pal['W'] = @(31, 35, 43); $pal['X'] = @(15, 37, 60); $pal['Y'] = @(23, 33, 44)
-    $pal['Z'] = @(13, 32, 56); $pal['0'] = @(29, 25, 34); $pal['1'] = @(19, 27, 40)
-    $pal['2'] = @(22, 21, 29); $pal['3'] = @(13, 21, 33); $pal['4'] = @(20, 16, 22)
-    $pal['5'] = @(5, 14, 26); $pal['6'] = @(15, 6, 12); $pal['7'] = @(6, 5, 14)
-    $pal['8'] = @(3, 0, 5)
+    $pal['a'] = @(207, 223, 231); $pal['b'] = @(100, 219, 247); $pal['c'] = @(163, 185, 179)
+    $pal['d'] = @(139, 163, 175); $pal['e'] = @(100, 175, 145); $pal['f'] = @(102, 163, 168)
+    $pal['g'] = @(136, 148, 148); $pal['h'] = @(225, 117, 48); $pal['i'] = @(68, 158, 207)
+    $pal['j'] = @(79, 163, 145); $pal['k'] = @(66, 154, 202); $pal['l'] = @(94, 145, 164)
+    $pal['m'] = @(62, 151, 198); $pal['n'] = @(72, 147, 184); $pal['o'] = @(140, 124, 124)
+    $pal['p'] = @(61, 148, 196); $pal['q'] = @(60, 147, 193); $pal['r'] = @(59, 143, 191)
+    $pal['s'] = @(103, 123, 136); $pal['t'] = @(84, 117, 132); $pal['u'] = @(96, 110, 124)
+    $pal['v'] = @(60, 115, 142); $pal['w'] = @(82, 99, 109); $pal['x'] = @(80, 91, 100)
+    $pal['y'] = @(61, 94, 109); $pal['z'] = @(66, 85, 98); $pal['A'] = @(78, 77, 96)
+    $pal['B'] = @(51, 83, 104); $pal['C'] = @(61, 76, 85); $pal['D'] = @(51, 73, 92)
+    $pal['E'] = @(44, 72, 89); $pal['F'] = @(70, 59, 77); $pal['G'] = @(43, 62, 76)
+    $pal['H'] = @(50, 59, 70); $pal['I'] = @(38, 60, 77); $pal['J'] = @(27, 61, 94)
+    $pal['K'] = @(47, 55, 65); $pal['L'] = @(38, 54, 68); $pal['M'] = @(31, 52, 69)
+    $pal['N'] = @(38, 49, 60); $pal['O'] = @(19, 53, 86); $pal['P'] = @(43, 46, 57)
+    $pal['Q'] = @(29, 48, 63); $pal['R'] = @(29, 44, 58); $pal['S'] = @(28, 41, 55)
+    $pal['T'] = @(37, 37, 45); $pal['U'] = @(19, 42, 64); $pal['V'] = @(27, 38, 48)
+    $pal['W'] = @(22, 36, 50); $pal['X'] = @(15, 37, 56); $pal['Y'] = @(28, 31, 41)
+    $pal['Z'] = @(22, 32, 42); $pal['0'] = @(14, 31, 47); $pal['1'] = @(27, 23, 30)
+    $pal['2'] = @(15, 25, 38); $pal['3'] = @(17, 18, 26); $pal['4'] = @(4, 17, 32)
+    $pal['5'] = @(17, 11, 16); $pal['6'] = @(4, 12, 24); $pal['7'] = @(16, 6, 9)
+    $pal['8'] = @(13, 1, 3); $pal['9'] = @(2, 2, 7)
     $palFg = New-Object 'Collections.Generic.Dictionary[string, string]'
     $palBg = New-Object 'Collections.Generic.Dictionary[string, string]'
     foreach ($pk in $pal.Keys) {
@@ -359,36 +359,36 @@ function Show-Intro {
         $palBg[$pk] = "$E[48;2;$($pv[0]);$($pv[1]);$($pv[2])m"
     }
     $icon = @(
-        '...hppppppppprrpppppppprhc..',
-        '.cqNMMMMMMS20HF24WWWW0002xc.',
-        '.uSBDDGGGPLsiooivQVXXXVRR6zc',
-        'hNHyACDIJvdiyHHBsiwssvwLUP6h',
-        'hSDJwiiiiizOAyyyQOkkkkkoZQ2r',
-        'hMDLiyFFFHFBBjeyFFkfnnnoUR2p',
-        'hSGGokkkkkkkkjnkkknEOOXsVT4p',
-        'hSGPitnnnnnnjaennqE5YSYsPR4p',
-        'hSGJoTITOTOXjanjOZ2wwRRoUV4r',
-        'hSGJsmbttAHVXneIYLzatgjwLI6r',
-        'hWPAgmLPsoQBvGRZDVATURtjzL6r',
-        'h4CejIYadeodey7daHa8dF5tjC8r',
-        'hNjwIwya58eai1oddAa8avAODmVr',
-        'lLgGCbtdJ1iooeeedod7ewexVmPu',
-        'h6CmwI3eadBddB8Qd1iad3Zxtz8r',
-        'h0YImz17XA3LKJA13VLR88ImC76r',
-        'h2zICqmzDajatedtsaawTmqz7Y6r',
-        'h0PJBQzLRqztCPQAtAL3UCXDSU6r',
-        'h0QYvU1VY0375Az57521018sPU6r',
-        'h2PRDvPVMHMNmbbjHSMS0Rsv5Y8r',
-        'h2RJUNvBUZYBabbev033yoH71Y8r',
-        'h2QUILVHvAM1idijYWBsy55RYY8r',
-        'h2VQJJL13NyGGovIHvD3ZRQUYY8l',
-        'cC6LRUURU13NBGGBH35WLVYYY8Yc',
-        '.hK8422222288WS78644666681l.',
-        '..cuIKKIIIIIILPKIIKKKLLLxc..',
-        '..........hhlhhhhh..........',
-        '........ZOIExuuxEIOZ........',
-        '.......EExuurppruuxEE.......',
-        '............................'
+        '...bikkikikkkikkkkkkkkmmmib...',
+        '.biEPPPPPPPPT3Y13TTTTTYY11Qib.',
+        '.iTKEDDDEDDQMudduSRGIILLIMV5m.',
+        'bDKwzDGGGMMscgDzgdxXUMQMXRL1Wb',
+        'iPEDyByyBwddxCzxCEsfgosstUQR5k',
+        'kPDGBdlfdfyOExwxxEOAhhhhoy0Q5q',
+        'kPDMsuMFFIDAAAAAFJFhejjjew2R5p',
+        'kPDLshhhhhhhhhhhhhhevOJOBw2R5p',
+        'kPDMtejeeeeeeeeejejvU1LVCu0R5p',
+        'kTEUsBOOOOJJJJJJJJJ02BZ0Cu2S5p',
+        'kTEGutllytNHKKKNNPNLacvlwxXM5p',
+        'kTELyflvJvBQ00QGR0MIfJBlfByI7p',
+        'kYMyfsUYgcsEccw4CdWs4Cx4tfGW7q',
+        'k1yfsB9ccswassMWaaSa4sa9OtfJ8p',
+        'qKfwJltcs94accWcgcGa4scwlXzn2r',
+        'pNfzJflgsWQcLsdddcsd4ustlUCn3r',
+        'k5EftB6waagsaax40aSgaax9JylJ8p',
+        'kYZGlwM92IR2EX62QX94E69XylL67q',
+        'k1BEJnvBDatddtBcffdfdzEvlO5V7q',
+        'm1GEFBvlEclBBlfllllllyvvDP3V8q',
+        'm1IWxG23WMXWWSM4EX2XM659KwWL8q',
+        'm1IXzzXINVPT2VxxZ4YYYTG4Cw4V8q',
+        'm1MLNuDWSHHHKwtzCNKPPY4zg22W8q',
+        'm1QGMVxuG0VKCuwCzFPY6Gsu36ZZ8q',
+        'p1MSIIXSwuGTKzGGCPYHssV9WRZW8r',
+        'k3RSIIES4VwwRWCCZWuuV4XMQSZZ8k',
+        'bR2HMSSRSZ6PxxKKxwN93LMVZ2W52b',
+        '.m71SRRRSSS26LxxN64VVSZZZZ58r.',
+        '.biV55555555799997778788881mb.',
+        '...bkqppqpqqpppqpqpqqqqqrmb...'
     )
     $word = @(
         '........######..##..##..........................##................##..##.........',

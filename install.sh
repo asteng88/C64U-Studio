@@ -795,97 +795,98 @@ intro() {
                 }
             }
         }' <<'EOF'
-P a 197 219 226
-P b 140 221 204
-P c 87 213 214
-P d 168 178 180
-P e 126 174 173
-P f 171 152 133
-P g 80 176 187
-P h 69 171 224
-P i 120 144 157
-P j 97 155 158
-P k 197 120 70
-P l 64 153 200
-P m 90 143 163
-P n 71 154 143
-P o 110 127 140
-P p 58 141 184
-P q 60 137 163
-P r 54 133 175
-P s 94 118 133
-P t 75 122 143
-P u 48 118 150
-P v 89 100 120
-P w 76 104 120
-P x 46 100 125
-P y 74 89 101
-P z 46 91 114
-P A 56 84 100
-P B 69 78 92
-P C 42 79 101
-P D 55 74 87
-P E 27 81 110
-P F 67 62 83
-P G 48 66 82
-P H 52 64 79
-P I 38 68 87
-P J 39 62 79
-P K 33 63 82
-P L 32 56 74
-P M 46 49 58
-P N 40 50 61
-P O 19 56 78
-P P 32 51 69
-P Q 30 47 65
-P R 28 45 62
-P S 40 41 49
-P T 22 43 64
-P U 28 41 58
-P V 24 37 53
-P W 31 35 43
-P X 15 37 60
-P Y 23 33 44
-P Z 13 32 56
-P 0 29 25 34
-P 1 19 27 40
-P 2 22 21 29
-P 3 13 21 33
-P 4 20 16 22
-P 5 5 14 26
-P 6 15 6 12
-P 7 6 5 14
-P 8 3 0 5
-I ...hppppppppprrpppppppprhc..
-I .cqNMMMMMMS20HF24WWWW0002xc.
-I .uSBDDGGGPLsiooivQVXXXVRR6zc
-I hNHyACDIJvdiyHHBsiwssvwLUP6h
-I hSDJwiiiiizOAyyyQOkkkkkoZQ2r
-I hMDLiyFFFHFBBjeyFFkfnnnoUR2p
-I hSGGokkkkkkkkjnkkknEOOXsVT4p
-I hSGPitnnnnnnjaennqE5YSYsPR4p
-I hSGJoTITOTOXjanjOZ2wwRRoUV4r
-I hSGJsmbttAHVXneIYLzatgjwLI6r
-I hWPAgmLPsoQBvGRZDVATURtjzL6r
-I h4CejIYadeodey7daHa8dF5tjC8r
-I hNjwIwya58eai1oddAa8avAODmVr
-I lLgGCbtdJ1iooeeedod7ewexVmPu
-I h6CmwI3eadBddB8Qd1iad3Zxtz8r
-I h0YImz17XA3LKJA13VLR88ImC76r
-I h2zICqmzDajatedtsaawTmqz7Y6r
-I h0PJBQzLRqztCPQAtAL3UCXDSU6r
-I h0QYvU1VY0375Az57521018sPU6r
-I h2PRDvPVMHMNmbbjHSMS0Rsv5Y8r
-I h2RJUNvBUZYBabbev033yoH71Y8r
-I h2QUILVHvAM1idijYWBsy55RYY8r
-I h2VQJJL13NyGGovIHvD3ZRQUYY8l
-I cC6LRUURU13NBGGBH35WLVYYY8Yc
-I .hK8422222288WS78644666681l.
-I ..cuIKKIIIIIILPKIIKKKLLLxc..
-I ..........hhlhhhhh..........
-I ........ZOIExuuxEIOZ........
-I .......EExuurppruuxEE.......
-I ............................
+P a 207 223 231
+P b 100 219 247
+P c 163 185 179
+P d 139 163 175
+P e 100 175 145
+P f 102 163 168
+P g 136 148 148
+P h 225 117 48
+P i 68 158 207
+P j 79 163 145
+P k 66 154 202
+P l 94 145 164
+P m 62 151 198
+P n 72 147 184
+P o 140 124 124
+P p 61 148 196
+P q 60 147 193
+P r 59 143 191
+P s 103 123 136
+P t 84 117 132
+P u 96 110 124
+P v 60 115 142
+P w 82 99 109
+P x 80 91 100
+P y 61 94 109
+P z 66 85 98
+P A 78 77 96
+P B 51 83 104
+P C 61 76 85
+P D 51 73 92
+P E 44 72 89
+P F 70 59 77
+P G 43 62 76
+P H 50 59 70
+P I 38 60 77
+P J 27 61 94
+P K 47 55 65
+P L 38 54 68
+P M 31 52 69
+P N 38 49 60
+P O 19 53 86
+P P 43 46 57
+P Q 29 48 63
+P R 29 44 58
+P S 28 41 55
+P T 37 37 45
+P U 19 42 64
+P V 27 38 48
+P W 22 36 50
+P X 15 37 56
+P Y 28 31 41
+P Z 22 32 42
+P 0 14 31 47
+P 1 27 23 30
+P 2 15 25 38
+P 3 17 18 26
+P 4 4 17 32
+P 5 17 11 16
+P 6 4 12 24
+P 7 16 6 9
+P 8 13 1 3
+P 9 2 2 7
+I ...bikkikikkkikkkkkkkkmmmib...
+I .biEPPPPPPPPT3Y13TTTTTYY11Qib.
+I .iTKEDDDEDDQMudduSRGIILLIMV5m.
+I bDKwzDGGGMMscgDzgdxXUMQMXRL1Wb
+I iPEDyByyBwddxCzxCEsfgosstUQR5k
+I kPDGBdlfdfyOExwxxEOAhhhhoy0Q5q
+I kPDMsuMFFIDAAAAAFJFhejjjew2R5p
+I kPDLshhhhhhhhhhhhhhevOJOBw2R5p
+I kPDMtejeeeeeeeeejejvU1LVCu0R5p
+I kTEUsBOOOOJJJJJJJJJ02BZ0Cu2S5p
+I kTEGutllytNHKKKNNPNLacvlwxXM5p
+I kTELyflvJvBQ00QGR0MIfJBlfByI7p
+I kYMyfsUYgcsEccw4CdWs4Cx4tfGW7q
+I k1yfsB9ccswassMWaaSa4sa9OtfJ8p
+I qKfwJltcs94accWcgcGa4scwlXzn2r
+I pNfzJflgsWQcLsdddcsd4ustlUCn3r
+I k5EftB6waagsaax40aSgaax9JylJ8p
+I kYZGlwM92IR2EX62QX94E69XylL67q
+I k1BEJnvBDatddtBcffdfdzEvlO5V7q
+I m1GEFBvlEclBBlfllllllyvvDP3V8q
+I m1IWxG23WMXWWSM4EX2XM659KwWL8q
+I m1IXzzXINVPT2VxxZ4YYYTG4Cw4V8q
+I m1MLNuDWSHHHKwtzCNKPPY4zg22W8q
+I m1QGMVxuG0VKCuwCzFPY6Gsu36ZZ8q
+I p1MSIIXSwuGTKzGGCPYHssV9WRZW8r
+I k3RSIIES4VwwRWCCZWuuV4XMQSZZ8k
+I bR2HMSSRSZ6PxxKKxwN93LMVZ2W52b
+I .m71SRRRSSS26LxxN64VVSZZZZ58r.
+I .biV55555555799997778788881mb.
+I ...bkqppqpqqpppqpqpqqqqqrmb...
 W ........######..##..##..........................##................##..##.........
 W ........######..##..##..........................##................##..##.........
 W .#####..##......##..##..##..##.........#####..######..##..##...#####.......####..
