@@ -53,7 +53,7 @@ jobs:
           Get-Item ka_out/KickAss.jar | Select-Object Name, Length
 
       - name: Upload KickAss.jar artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kickass-jar
           path: ka_out/KickAss.jar
@@ -228,7 +228,7 @@ jobs:
           echo "Verified self-contained macOS .app bundle (KickAss + JRE + Oscar64)!"
 
       - name: Upload OS build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.platform_tag }}-${{ matrix.arch }}
           path: dist/release/*
@@ -254,7 +254,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload combined release bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: C64U-Studio-All-Platforms
           path: release_assets/*
