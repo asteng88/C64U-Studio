@@ -1,0 +1,298 @@
+name: Build & Release Native Installers (C64U Studio)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Inno Setup & Portable Zip
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Sync build dependencies
+        run: uv sync --locked --extra build
+
+      - name: Read application version
+        id: version
+        shell: pwsh
+        run: |
+          $ver = (Get-Content VERSION -Raw).Trim().TrimStart('v', 'V')
+          echo "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build C64U-Studio.exe with PyInstaller
+        shell: pwsh
+        run: |
+          uv run --no-sync pyinstaller --noconfirm --clean --windowed `
+            --name C64U-Studio `
+            --paths src `
+            --icon "icons\C64U Studio.ico" `
+            --add-data "icons;icons" `
+            --add-data "VERSION;." `
+            --collect-all c64u_studio `
+            src\c64u_studio\c64_studio.py
+          if (-not (Test-Path "dist\C64U-Studio\C64U-Studio.exe")) { throw "C64U-Studio.exe not generated" }
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $ver = "${{ steps.version.outputs.version }}"
+          Compress-Archive -Path "dist\C64U-Studio\*" -DestinationPath "release-artifacts\C64U-Studio-$ver-windows-x64-portable.zip" -Force
+
+      - name: Compile Inno Setup installer (.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = "${{ steps.version.outputs.version }}"
+          & $iscc "/DAppVersion=$ver" "packaging\windows\c64u-studio.iss"
+          Get-ChildItem release-artifacts
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: c64u-studio-installers-windows-x64
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS DMG (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Sync build dependencies
+        run: uv sync --locked --extra build
+
+      - name: Read application version
+        id: version
+        run: |
+          VER="$(tr -d ' \r\n' < VERSION | sed 's/^[vV]//')"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build C64U Studio.app and DMG installer
+        run: |
+          set -euo pipefail
+          VER="${{ steps.version.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          uv run --no-sync pyinstaller --noconfirm --clean --windowed --name "C64U Studio" \
+            --paths src --icon "icons/C64U Studio.icns" \
+            --add-data "icons:icons" --add-data "VERSION:." --collect-all c64u_studio \
+            src/c64u_studio/c64_studio.py
+          test -d "dist/C64U Studio.app"
+          plutil -lint "dist/C64U Studio.app/Contents/Info.plist"
+          codesign --force --deep --sign - "dist/C64U Studio.app" || true
+          mkdir -p release-artifacts
+          STAGE="$(mktemp -d)"
+          cp -R "dist/C64U Studio.app" "$STAGE/C64U Studio.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "C64U Studio ${VER}" -srcfolder "$STAGE" -ov -format UDZO \
+            "release-artifacts/C64U-Studio-${VER}-macos-${ARCH}.dmg"
+          ls -lh release-artifacts
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: c64u-studio-installers-macos-${{ matrix.arch }}
+          path: release-artifacts/*.dmg
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux AppImage, DEB & RPM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk rpm desktop-file-utils curl
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Sync build dependencies
+        run: uv sync --locked --extra build
+
+      - name: Read application version
+        id: version
+        run: |
+          VER="$(tr -d ' \r\n' < VERSION | sed 's/^[vV]//')"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build Linux binary, AppImage, DEB, and RPM
+        run: |
+          set -euo pipefail
+          VER="${{ steps.version.outputs.version }}"
+          uv run --no-sync pyinstaller --noconfirm --clean --windowed --name c64u-studio \
+            --paths src --add-data "icons:icons" --add-data "VERSION:." --collect-all c64u_studio \
+            src/c64u_studio/c64_studio.py
+
+          mkdir -p release-artifacts
+          cat > dist/c64u-studio.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=C64U Studio
+          Comment=Commodore 64 Ultimate Multi-Language IDE & MCP Hardware Suite
+          Exec=c64u-studio
+          Icon=c64u-studio
+          Terminal=false
+          Categories=Development;IDE;
+          EOF
+
+          uv run --no-sync python -c "from PIL import Image; Image.open('icons/C64U Studio.ico').convert('RGBA').resize((256, 256)).save('dist/c64u-studio.png')"
+
+          # 1. AppImage
+          curl -fSL -o /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool
+          APPDIR="$(mktemp -d)/C64U-Studio.AppDir"
+          mkdir -p "$APPDIR/usr/lib/c64u-studio" "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+          cp -a dist/c64u-studio/. "$APPDIR/usr/lib/c64u-studio/"
+          ln -s ../lib/c64u-studio/c64u-studio "$APPDIR/usr/bin/c64u-studio"
+          cp dist/c64u-studio.desktop "$APPDIR/c64u-studio.desktop"
+          cp dist/c64u-studio.desktop "$APPDIR/usr/share/applications/c64u-studio.desktop"
+          cp dist/c64u-studio.png "$APPDIR/c64u-studio.png"
+          cp dist/c64u-studio.png "$APPDIR/.DirIcon"
+          cp dist/c64u-studio.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/c64u-studio.png"
+          cp "icons/C64U Studio.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/c64u-studio.svg"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "$HERE/usr/lib/c64u-studio/c64u-studio" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 /tmp/appimagetool "$APPDIR" "release-artifacts/C64U-Studio-${VER}-linux-x86_64.AppImage"
+
+          # 2. DEB
+          DEB_ROOT="$(mktemp -d)/c64u-studio_${VER}_amd64"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/opt/c64u-studio" "$DEB_ROOT/usr/bin" \
+                   "$DEB_ROOT/usr/share/applications" "$DEB_ROOT/usr/share/doc/c64u-studio" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+          cp -a dist/c64u-studio/. "$DEB_ROOT/opt/c64u-studio/"
+          printf '#!/usr/bin/env bash\nexec /opt/c64u-studio/c64u-studio "$@"\n' > "$DEB_ROOT/usr/bin/c64u-studio"
+          chmod 0755 "$DEB_ROOT/usr/bin/c64u-studio"
+          cp dist/c64u-studio.desktop "$DEB_ROOT/usr/share/applications/c64u-studio.desktop"
+          cp dist/c64u-studio.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/c64u-studio.png"
+          cp "icons/C64U Studio.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/c64u-studio.svg"
+          cp LICENSE "$DEB_ROOT/usr/share/doc/c64u-studio/copyright"
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: c64u-studio
+          Version: ${VER}
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Depends: hicolor-icon-theme
+          Maintainer: asteng88 <asteng88@msn.com>
+          Homepage: https://github.com/asteng88/C64U-Studio
+          Description: Commodore 64 Ultimate Multi-Language IDE & MCP Hardware Suite
+          EOF
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" "release-artifacts/c64u-studio_${VER}_amd64.deb"
+
+          # 3. RPM
+          TOPDIR="$(mktemp -d)/rpmbuild"
+          mkdir -p "$TOPDIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$TOPDIR/SPECS/c64u-studio.spec" <<EOF
+          %global debug_package %{nil}
+          %global _build_id_links none
+          %global __brp_strip %{nil}
+          AutoReqProv: no
+          Name: c64u-studio
+          Version: ${VER}
+          Release: 1
+          Summary: Commodore 64 Ultimate Multi-Language IDE & MCP Hardware Suite
+          License: MIT
+          URL: https://github.com/asteng88/C64U-Studio
+          %description
+          Commodore 64 Ultimate Multi-Language IDE, Sprite Studio, and AI MCP Hardware Bridge.
+          %install
+          install -d -m 0755 %{buildroot}/opt/c64u-studio %{buildroot}%{_bindir}
+          cp -a "${PWD}/dist/c64u-studio/." %{buildroot}/opt/c64u-studio/
+          printf '#!/usr/bin/env bash\nexec /opt/c64u-studio/c64u-studio "$@"\n' > %{buildroot}%{_bindir}/c64u-studio
+          chmod 0755 %{buildroot}%{_bindir}/c64u-studio
+          install -D -m 0644 "${PWD}/dist/c64u-studio.desktop" %{buildroot}%{_datadir}/applications/c64u-studio.desktop
+          install -D -m 0644 "${PWD}/dist/c64u-studio.png" %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/c64u-studio.png
+          install -D -m 0644 "${PWD}/icons/C64U Studio.svg" %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/c64u-studio.svg
+          install -D -m 0644 "${PWD}/LICENSE" %{buildroot}%{_datadir}/licenses/%{name}/LICENSE
+          %files
+          /opt/c64u-studio
+          %{_bindir}/c64u-studio
+          %{_datadir}/applications/c64u-studio.desktop
+          %{_datadir}/icons/hicolor/256x256/apps/c64u-studio.png
+          %{_datadir}/icons/hicolor/scalable/apps/c64u-studio.svg
+          %{_datadir}/licenses/%{name}/LICENSE
+          EOF
+          rpmbuild -bb --define "_topdir ${TOPDIR}" --target x86_64 "$TOPDIR/SPECS/c64u-studio.spec"
+          cp "$(find "$TOPDIR/RPMS" -name '*.rpm' | head -n1)" "release-artifacts/c64u-studio-${VER}-1.x86_64.rpm"
+          ls -lh release-artifacts
+
+      - name: Upload Linux installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: c64u-studio-installers-linux-x86_64
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  publish-installers:
+    name: Attach Native Installers to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-installers
+          merge-multiple: true
+
+      - name: Generate installer SHA256 checksums
+        working-directory: dist-installers
+        run: |
+          sha256sum * > SHA256SUMS-installers.txt
+          cat SHA256SUMS-installers.txt
+
+      - name: Upload native installers to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-installers/*
