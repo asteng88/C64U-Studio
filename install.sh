@@ -36,7 +36,7 @@ set -eu
 
 APP_NAME="c64u-studio"
 HOMEPAGE="github.com/asteng88/C64U-Studio"
-PUBLISHER="studio88"
+PUBLISHER="station88"
 APP_ID="io.github.asteng88.c64u-studio"
 DEFAULT_APP_TYPE="desktop"
 CATEGORIES="Development;"
@@ -193,7 +193,8 @@ header() {
 
 detect_sixel() {
     SIXEL_OK=0
-    CELL_H=18
+    CELL_H=14
+    CELL_W=8
     gmode=$(printf '%s' "${GFX_MODE:-auto}" | tr 'A-Z' 'a-z')
     case "$gmode" in
         halfblock | half | text | ansi | off | none) return 0 ;;
@@ -208,7 +209,7 @@ detect_sixel() {
     case "${TERM:-}" in
         *foot* | *mlterm*) SIXEL_OK=1 ;;
     esac
-    # Query cell pixel height (CSI 16t) + DA1 Sixel capability (ESC[c) in one 100ms round-trip
+    # Query cell pixel size (CSI 16t) + DA1 Sixel capability (ESC[c) in one 100ms round-trip
     if [ -r /dev/tty ] && [ -w /dev/tty ] && have stty; then
         old_tty=$(stty -g </dev/tty 2>/dev/null || true)
         if [ -n "$old_tty" ]; then
@@ -217,9 +218,14 @@ detect_sixel() {
             da1=$(dd bs=96 count=1 </dev/tty 2>/dev/null | tr -cd '\033[0-9;?ct' || true)
             stty "$old_tty" </dev/tty 2>/dev/null || true
             ch=$(printf '%s' "$da1" | sed -n 's/.*\[6;\([0-9][0-9]*\);[0-9][0-9]*t.*/\1/p')
+            cw=$(printf '%s' "$da1" | sed -n 's/.*\[6;[0-9][0-9]*;\([0-9][0-9]*\)t.*/\1/p')
             case "$ch" in
                 "" | *[!0-9]*) ;;
                 *) [ "$ch" -ge 8 ] && [ "$ch" -le 96 ] && CELL_H=$ch ;;
+            esac
+            case "$cw" in
+                "" | *[!0-9]*) ;;
+                *) [ "$cw" -ge 4 ] && [ "$cw" -le 64 ] && CELL_W=$cw ;;
             esac
             case "$da1" in
                 *"?4;"* | *";4;"* | *";4c"*) SIXEL_OK=1 ;;
@@ -254,9 +260,10 @@ intro() {
     detect_sixel
     use_sixel=$SIXEL_OK
     cell_h=$CELL_H
+    cell_w=$CELL_W
     s_start_row=0
     if [ "$use_sixel" = 1 ]; then
-        s_res_pre=$((term_rows > 17 ? 14 : term_rows - 3))
+        s_res_pre=$((term_rows > 19 ? 16 : term_rows - 3))
         i_pre=0
         while [ "$i_pre" -lt "$s_res_pre" ]; do printf '\n'; i_pre=$((i_pre + 1)); done
         printf '\033[%dA' "$s_res_pre"
@@ -266,7 +273,7 @@ intro() {
         -v anim="${ANIMATION:-$DEFAULT_ANIMATION}" -v rseed="$seed_val" \
         -v wstyle="${WORDMARK_STYLE:-bevel}" -v use_shine="${GLASS_SHINE:-1}" \
         -v use_div="${HEADER_DIVIDER:-1}" -v use_badge="${VERSION_BADGE:-1}" -v badge_txt="$badge_txt" \
-        -v use_sixel="$use_sixel" -v cell_h="$cell_h" -v s_start_row="$s_start_row" \
+        -v use_sixel="$use_sixel" -v cell_h="$cell_h" -v cell_w="$cell_w" -v s_start_row="$s_start_row" \
         -v app_name="$APP_NAME" -v homepage="$HOMEPAGE" \
         -v tag1="$TAG1" -v tag2="$TAG2" -v tag3="$TAG3" \
         -v ar="$ACCENT_R" -v ag="$ACCENT_G" -v ab="$ACCENT_B" \
@@ -454,12 +461,13 @@ intro() {
             sp_defs = sp_defs "#" id ";2;" rp ";" gp ";" bp
             return id
         }
-        function render_sixel_frame(f,    gap_c, gw, gh, iy0, wy0, tile, lit_w, img_w, img_h, sp, s_prog, mid, step, front, sboost, x, y, py, dst_y, lr, show_col, kt, pr_v, pg_v, pb_v, sk_w, ci, bg_b, out_s, ov, ov_b, cur, px_s, c_seen, ci_k, div_w, show_w, spark_x, t, dr, dg, db, sd, k) {
+        function render_sixel_frame(f, tile,    gap_c, gw, gh, iy0, wy0, two_b, band_ch, lit_w, img_w, img_h, sp, s_prog, mid, step, front, sboost, x, y, py, dst_y, lr, show_col, kt, pr_v, pg_v, pb_v, sk_w, ci, bg_b, out_s, ov, ov_b, cur, px_s, c_seen, ci_k, div_w, show_w, spark_x, t, dr, dg, db, sd, k, has_b) {
             gap_c = 3; gh = max2(ih, wh + 2); gw = iw + gap_c + ww
             iy0 = int((gh - ih) / 2); wy0 = max2(0, int((gh - wh) / 2) - 1)
-            tile = (gw * 12 <= max2(720, cols * 10) && gh <= 18) ? 12 : 6
-            if (int((gh * tile + (use_div == 1 ? 6 : 0) + cell_h) / cell_h) + 3 > term_rows && tile == 12) tile = 6
-            lit_w = tile - 1; img_w = gw * tile + 1; img_h = gh * tile + (use_div == 1 ? 6 : 0) + 1
+            two_b = (tile >= 12) ? 1 : 0
+            tile = two_b ? 12 : 6
+            band_ch = two_b ? "~" : "^"
+            lit_w = tile - 1; img_w = gw * tile + 1; img_h = gh * tile + (use_div == 1 ? 6 : 0)
             delete sp_map; sp_cnt = 0; sp_defs = "#0;2;4;6;10"
             delete sgrid; delete sdiv
             sp = shine_pos(f); sboost = (wstyle == "outline") ? 1.15 : 1.0
@@ -507,6 +515,7 @@ intro() {
             }
             bg_b = "#0" rle_s("~", img_w)
             out_s = "\033P0;0q\"1;1;" img_w ";" img_h sp_defs
+            has_b = 0
             for (y = 0; y < gh; y++) {
                 delete c_seen; ov = ""
                 for (x = 0; x < gw; x++) {
@@ -518,16 +527,23 @@ intro() {
                     for (x = 0; x < gw; x++) {
                         if ((sgrid[y, x] + 0) == (ci_k + 0)) {
                             px_s = x * tile + 1
-                            ov = ov rle_s("?", px_s - cur) rle_s("~", lit_w)
+                            ov = ov rle_s("?", px_s - cur) rle_s(band_ch, lit_w)
                             cur = px_s + lit_w
                         }
                     }
                 }
-                if (ov == "") out_s = out_s bg_b "-" bg_b "-"
-                else {
-                    ov_b = ov; gsub(/~/, "^", ov_b)
-                    out_s = out_s bg_b ov "-" bg_b ov_b "-"
+                if (has_b) out_s = out_s "-"
+                if (ov == "") {
+                    out_s = out_s bg_b
+                    if (two_b) out_s = out_s "-" bg_b
+                } else {
+                    out_s = out_s bg_b ov
+                    if (two_b) {
+                        ov_b = ov; gsub(/~/, "^", ov_b)
+                        out_s = out_s "-" bg_b ov_b
+                    }
                 }
+                has_b = 1
             }
             if (use_div == 1) {
                 delete c_seen; ov = ""
@@ -542,7 +558,8 @@ intro() {
                         }
                     }
                 }
-                out_s = out_s bg_b ov "-"
+                if (has_b) out_s = out_s "-"
+                out_s = out_s bg_b ov
             }
             return out_s "\033\\"
         }
@@ -792,19 +809,20 @@ intro() {
             }
             if (use_sixel == 1 && wide == 1) {
                 s_gh = max2(ih, wh + 2); s_gw = iw + 3 + ww
-                s_tile = (s_gw * 12 <= max2(720, cols * 10) && s_gh <= 18) ? 12 : 6
-                s_ih = s_gh * s_tile + (use_div == 1 ? 6 : 0) + 1
+                max_px_w = max2(480, (cols - 4) * max2(6, cell_w))
+                s_tile = (s_gw * 12 + 1 <= max_px_w && s_gh <= 18) ? 12 : 6
+                s_ih = s_gh * s_tile + (use_div == 1 ? 6 : 0)
                 s_rows = max2(4, int((s_ih + cell_h - 1) / cell_h))
-                if (s_rows + 3 > term_rows && s_tile == 12) {
-                    s_tile = 6; s_ih = s_gh * s_tile + (use_div == 1 ? 6 : 0) + 1
+                if (s_rows + 4 > term_rows && s_tile == 12) {
+                    s_tile = 6; s_ih = s_gh * s_tile + (use_div == 1 ? 6 : 0)
                     s_rows = max2(4, int((s_ih + cell_h - 1) / cell_h))
                 }
-                sr0 = (s_start_row > 0) ? s_start_row : max2(1, term_rows - s_rows - 1)
-                sr0 = max2(1, min2(sr0, max2(1, term_rows - s_rows)))
+                sr0 = (s_start_row > 0) ? s_start_row : max2(1, term_rows - s_rows - 2)
+                sr0 = max2(1, min2(sr0, max2(1, term_rows - s_rows - 1)))
                 sr_b = min2(term_rows, sr0 + 1)
                 sr_e = min2(term_rows, sr0 + s_rows)
                 for (f = 0; f <= last; f++) {
-                    printf "\033[%d;1H\033[%d;1H  %s", sr_b, sr0, render_sixel_frame(f)
+                    printf "\033[%d;1H\033[%d;1H  %s", sr_b, sr0, render_sixel_frame(f, s_tile)
                     fflush()
                     if (f < last) system("sleep 0.03")
                 }

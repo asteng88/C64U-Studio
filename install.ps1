@@ -53,7 +53,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:AppName = 'c64u-studio'
 $script:Homepage = 'github.com/asteng88/C64U-Studio'
-$script:Publisher = 'studio88'
+$script:Publisher = 'station88'
 $script:AppId = 'io.github.asteng88.c64u-studio'
 $script:StartMenuMode = 'true'
 $script:EnvPrefix = 'C64U_STUDIO'
@@ -144,7 +144,8 @@ function Initialize-Output {
 
 function Out-Raw([string]$Text) { $Host.UI.Write($Text) }
 
-$script:CellHeightPx = 18
+$script:CellHeightPx = 14
+$script:CellWidthPx = 8
 
 function Test-TerminalSixel {
     $m = if ($Gfx) { $Gfx.ToLower() } else { 'auto' }
@@ -155,7 +156,7 @@ function Test-TerminalSixel {
     try {
         if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { return $false }
         while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
-        # Query cell pixel height (CSI 16t) + DA1 Sixel capability (ESC[c) in one 100ms round-trip
+        # Query cell pixel size (CSI 16t) + DA1 Sixel capability (ESC[c) in one 110ms round-trip
         $Host.UI.Write("$E[16t$E[c")
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $sb = New-Object Text.StringBuilder
@@ -171,7 +172,9 @@ function Test-TerminalSixel {
         $rep = $sb.ToString()
         if ($rep -match '\x1b\[6;(\d+);(\d+)t') {
             $ch = [int]$Matches[1]
+            $cw = [int]$Matches[2]
             if ($ch -ge 8 -and $ch -le 96) { $script:CellHeightPx = $ch }
+            if ($cw -ge 4 -and $cw -le 64) { $script:CellWidthPx = $cw }
         }
         return ($rep -match '\x1b\[\?[0-9;]*\b4\b[0-9;]*c')
     } catch {
@@ -194,9 +197,12 @@ namespace EzInstall {
             sb.Append('!').Append(count).Append(ch);
         }
         public static string Encode(int gridW, int gridH, int[] rgbFlat, int[] divFlat, int tile) {
+            bool twoBand = tile >= 12;
+            tile = twoBand ? 12 : 6;
             int litW = Math.Max(1, tile - 1);
             int imgW = gridW * tile + 1;
-            int imgH = gridH * tile + (divFlat != null ? 6 : 0) + 1;
+            int imgH = gridH * tile + (divFlat != null ? 6 : 0);
+            char bandCh = twoBand ? '~' : '^';
             var palMap = new Dictionary<int, int>();
             var palDefs = new StringBuilder("#0;2;4;6;10");
             int[] idxGrid = new int[gridW * gridH];
@@ -248,6 +254,7 @@ namespace EzInstall {
             string bgBand = bgSb.ToString();
             var byColor = new Dictionary<int, List<int>>();
             var bandTop = new StringBuilder();
+            bool hasPrevBand = false;
             for (int y = 0; y < gridH; y++) {
                 byColor.Clear();
                 int rowOff = y * gridW;
@@ -259,8 +266,11 @@ namespace EzInstall {
                         xs.Add(x);
                     }
                 }
+                if (hasPrevBand) sb.Append('-');
                 if (byColor.Count == 0) {
-                    sb.Append(bgBand).Append('-').Append(bgBand).Append('-');
+                    sb.Append(bgBand);
+                    if (twoBand) sb.Append('-').Append(bgBand);
+                    hasPrevBand = true;
                     continue;
                 }
                 bandTop.Length = 0;
@@ -270,13 +280,16 @@ namespace EzInstall {
                     foreach (int x in kv.Value) {
                         int pxStart = x * tile + 1;
                         AppendRle(bandTop, '?', pxStart - cur);
-                        AppendRle(bandTop, '~', litW);
+                        AppendRle(bandTop, bandCh, litW);
                         cur = pxStart + litW;
                     }
                 }
                 string overlay = bandTop.ToString();
-                sb.Append(bgBand).Append(overlay).Append('-');
-                sb.Append(bgBand).Append(overlay.Replace('~', '^')).Append('-');
+                sb.Append(bgBand).Append(overlay);
+                if (twoBand) {
+                    sb.Append('-').Append(bgBand).Append(overlay.Replace('~', '^'));
+                }
+                hasPrevBand = true;
             }
             if (divIdx != null) {
                 byColor.Clear();
@@ -288,6 +301,7 @@ namespace EzInstall {
                         xs.Add(x);
                     }
                 }
+                if (hasPrevBand) sb.Append('-');
                 sb.Append(bgBand);
                 foreach (var kv in byColor) {
                     sb.Append('$').Append('#').Append(kv.Key);
@@ -299,7 +313,6 @@ namespace EzInstall {
                         cur = pxStart + tile;
                     }
                 }
-                sb.Append('-');
             }
             sb.Append((char)27).Append('\\');
             return sb.ToString();
@@ -918,15 +931,17 @@ function Show-Intro {
             $iconYOff = [int][math]::Floor(($gridH - $ih) / 2.0)
             $wmYOff = [math]::Max(0, [int][math]::Floor(($gridH - $wh) / 2.0) - 1)
             $cellH = [math]::Max(10, $script:CellHeightPx)
-            $tile = if (($gridW * 12) -le [math]::Max(720, $script:Cols * 10) -and $gridH -le 18) { 12 } else { 6 }
-            $imgHPx = $gridH * $tile + $(if ($useDiv) { 6 } else { 0 }) + 1
+            $cellW = [math]::Max(6, $script:CellWidthPx)
+            $maxPxW = [math]::Max(480, ($script:Cols - 4) * $cellW)
+            $tile = if (($gridW * 12 + 1) -le $maxPxW -and $gridH -le 18) { 12 } else { 6 }
+            $imgHPx = $gridH * $tile + $(if ($useDiv) { 6 } else { 0 })
             $sixelRows = [math]::Max(4, [int][math]::Ceiling($imgHPx / [double]$cellH))
-            if (($sixelRows + 3) -gt $script:TermRows -and $tile -eq 12) {
+            if (($sixelRows + 4) -gt $script:TermRows -and $tile -eq 12) {
                 $tile = 6
-                $imgHPx = $gridH * $tile + $(if ($useDiv) { 6 } else { 0 }) + 1
+                $imgHPx = $gridH * $tile + $(if ($useDiv) { 6 } else { 0 })
                 $sixelRows = [math]::Max(4, [int][math]::Ceiling($imgHPx / [double]$cellH))
             }
-            $reserve = [math]::Min([math]::Max(4, $script:TermRows - 3), $sixelRows + 1)
+            $reserve = [math]::Min([math]::Max(4, $script:TermRows - 3), $sixelRows + 2)
             # Pre-reserve viewport rows and lock to exact 1-indexed viewport row using CUP bounce
             # (defeats Windows ConPTY cursor-dedup so every frame overwrites in place with zero scrolling!)
             Out-Raw (("`n" * $reserve) + "$E[${reserve}A")
@@ -935,7 +950,7 @@ function Show-Intro {
                 $curRow = ($Host.UI.RawUI.CursorPosition.Y - $Host.UI.RawUI.WindowPosition.Y) + 1
                 if ($curRow -ge 1 -and $curRow -le $script:TermRows) { $startRow = $curRow }
             } catch { }
-            $startRow = [math]::Max(1, [math]::Min($startRow, [math]::Max(1, $script:TermRows - $sixelRows)))
+            $startRow = [math]::Max(1, [math]::Min($startRow, [math]::Max(1, $script:TermRows - $sixelRows - 1)))
             $bounceRow = [math]::Min($script:TermRows, $startRow + 1)
             $endRow = [math]::Min($script:TermRows, $startRow + $sixelRows)
             $rgbFlat = New-Object 'int[]' ($gridW * $gridH)
