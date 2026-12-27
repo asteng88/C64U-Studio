@@ -53,7 +53,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:AppName = 'c64u-studio'
 $script:Homepage = 'github.com/asteng88/C64U-Studio'
-$script:Publisher = 'station88'
+$script:Publisher = 'studio88'
 $script:AppId = 'io.github.asteng88.c64u-studio'
 $script:StartMenuMode = 'true'
 $script:EnvPrefix = 'C64U_STUDIO'
@@ -144,6 +144,8 @@ function Initialize-Output {
 
 function Out-Raw([string]$Text) { $Host.UI.Write($Text) }
 
+$script:CellHeightPx = 18
+
 function Test-TerminalSixel {
     $m = if ($Gfx) { $Gfx.ToLower() } else { 'auto' }
     if ($m -in 'halfblock','half','text','ansi','off','none') { return $false }
@@ -153,10 +155,11 @@ function Test-TerminalSixel {
     try {
         if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { return $false }
         while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
-        $Host.UI.Write("$E[c")
+        # Query cell pixel height (CSI 16t) + DA1 Sixel capability (ESC[c) in one 100ms round-trip
+        $Host.UI.Write("$E[16t$E[c")
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $sb = New-Object Text.StringBuilder
-        while ($sw.ElapsedMilliseconds -lt 95) {
+        while ($sw.ElapsedMilliseconds -lt 110) {
             if ([Console]::KeyAvailable) {
                 $k = [Console]::ReadKey($true)
                 [void]$sb.Append($k.KeyChar)
@@ -166,6 +169,10 @@ function Test-TerminalSixel {
             }
         }
         $rep = $sb.ToString()
+        if ($rep -match '\x1b\[6;(\d+);(\d+)t') {
+            $ch = [int]$Matches[1]
+            if ($ch -ge 8 -and $ch -le 96) { $script:CellHeightPx = $ch }
+        }
         return ($rep -match '\x1b\[\?[0-9;]*\b4\b[0-9;]*c')
     } catch {
         return $false
@@ -330,27 +337,27 @@ function Show-Header {
 
 function Show-Intro {
     $pal = New-Object 'Collections.Generic.Dictionary[string, object]'
-    $pal['a'] = @(207, 223, 231); $pal['b'] = @(100, 219, 247); $pal['c'] = @(163, 185, 179)
-    $pal['d'] = @(139, 163, 175); $pal['e'] = @(100, 175, 145); $pal['f'] = @(102, 163, 168)
-    $pal['g'] = @(136, 148, 148); $pal['h'] = @(225, 117, 48); $pal['i'] = @(68, 158, 207)
-    $pal['j'] = @(79, 163, 145); $pal['k'] = @(66, 154, 202); $pal['l'] = @(94, 145, 164)
-    $pal['m'] = @(62, 151, 198); $pal['n'] = @(72, 147, 184); $pal['o'] = @(140, 124, 124)
-    $pal['p'] = @(61, 148, 196); $pal['q'] = @(60, 147, 193); $pal['r'] = @(59, 143, 191)
-    $pal['s'] = @(103, 123, 136); $pal['t'] = @(84, 117, 132); $pal['u'] = @(96, 110, 124)
-    $pal['v'] = @(60, 115, 142); $pal['w'] = @(82, 99, 109); $pal['x'] = @(80, 91, 100)
-    $pal['y'] = @(61, 94, 109); $pal['z'] = @(66, 85, 98); $pal['A'] = @(78, 77, 96)
-    $pal['B'] = @(51, 83, 104); $pal['C'] = @(61, 76, 85); $pal['D'] = @(51, 73, 92)
-    $pal['E'] = @(44, 72, 89); $pal['F'] = @(70, 59, 77); $pal['G'] = @(43, 62, 76)
-    $pal['H'] = @(50, 59, 70); $pal['I'] = @(38, 60, 77); $pal['J'] = @(27, 61, 94)
-    $pal['K'] = @(47, 55, 65); $pal['L'] = @(38, 54, 68); $pal['M'] = @(31, 52, 69)
-    $pal['N'] = @(38, 49, 60); $pal['O'] = @(19, 53, 86); $pal['P'] = @(43, 46, 57)
-    $pal['Q'] = @(29, 48, 63); $pal['R'] = @(29, 44, 58); $pal['S'] = @(28, 41, 55)
-    $pal['T'] = @(37, 37, 45); $pal['U'] = @(19, 42, 64); $pal['V'] = @(27, 38, 48)
-    $pal['W'] = @(22, 36, 50); $pal['X'] = @(15, 37, 56); $pal['Y'] = @(28, 31, 41)
-    $pal['Z'] = @(22, 32, 42); $pal['0'] = @(14, 31, 47); $pal['1'] = @(27, 23, 30)
-    $pal['2'] = @(15, 25, 38); $pal['3'] = @(17, 18, 26); $pal['4'] = @(4, 17, 32)
-    $pal['5'] = @(17, 11, 16); $pal['6'] = @(4, 12, 24); $pal['7'] = @(16, 6, 9)
-    $pal['8'] = @(13, 1, 3); $pal['9'] = @(2, 2, 7)
+    $pal['a'] = @(255, 255, 255); $pal['b'] = @(235, 255, 255); $pal['c'] = @(226, 248, 255)
+    $pal['d'] = @(218, 247, 255); $pal['e'] = @(207, 240, 254); $pal['f'] = @(206, 237, 255)
+    $pal['g'] = @(206, 232, 247); $pal['h'] = @(184, 227, 246); $pal['i'] = @(181, 225, 247)
+    $pal['j'] = @(179, 222, 244); $pal['k'] = @(177, 223, 244); $pal['l'] = @(185, 217, 240)
+    $pal['m'] = @(164, 223, 246); $pal['n'] = @(163, 217, 241); $pal['o'] = @(157, 214, 240)
+    $pal['p'] = @(146, 215, 255); $pal['q'] = @(159, 207, 234); $pal['r'] = @(146, 209, 240)
+    $pal['s'] = @(136, 203, 241); $pal['t'] = @(153, 195, 229); $pal['u'] = @(143, 195, 229)
+    $pal['v'] = @(130, 193, 232); $pal['w'] = @(125, 188, 229); $pal['x'] = @(125, 181, 222)
+    $pal['y'] = @(117, 181, 223); $pal['z'] = @(112, 173, 218); $pal['A'] = @(113, 167, 213)
+    $pal['B'] = @(102, 171, 221); $pal['C'] = @(95, 164, 216); $pal['D'] = @(102, 161, 210)
+    $pal['E'] = @(98, 159, 210); $pal['F'] = @(110, 152, 199); $pal['G'] = @(92, 156, 210)
+    $pal['H'] = @(101, 148, 211); $pal['I'] = @(96, 147, 202); $pal['J'] = @(83, 143, 199)
+    $pal['K'] = @(86, 140, 205); $pal['L'] = @(78, 137, 197); $pal['M'] = @(75, 134, 196)
+    $pal['N'] = @(62, 134, 197); $pal['O'] = @(81, 124, 184); $pal['P'] = @(65, 130, 193)
+    $pal['Q'] = @(67, 121, 183); $pal['R'] = @(79, 113, 176); $pal['S'] = @(57, 119, 184)
+    $pal['T'] = @(67, 113, 177); $pal['U'] = @(56, 113, 179); $pal['V'] = @(70, 104, 162)
+    $pal['W'] = @(57, 101, 170); $pal['X'] = @(50, 102, 169); $pal['Y'] = @(61, 90, 147)
+    $pal['Z'] = @(49, 93, 162); $pal['0'] = @(59, 86, 142); $pal['1'] = @(28, 92, 165)
+    $pal['2'] = @(48, 82, 148); $pal['3'] = @(46, 75, 142); $pal['4'] = @(33, 77, 148)
+    $pal['5'] = @(28, 71, 142); $pal['6'] = @(26, 64, 133); $pal['7'] = @(29, 57, 123)
+    $pal['8'] = @(11, 48, 121); $pal['9'] = @(3, 36, 110)
     $palFg = New-Object 'Collections.Generic.Dictionary[string, string]'
     $palBg = New-Object 'Collections.Generic.Dictionary[string, string]'
     foreach ($pk in $pal.Keys) {
@@ -359,36 +366,20 @@ function Show-Intro {
         $palBg[$pk] = "$E[48;2;$($pv[0]);$($pv[1]);$($pv[2])m"
     }
     $icon = @(
-        '...bikkikikkkikkkkkkkkmmmib...',
-        '.biEPPPPPPPPT3Y13TTTTTYY11Qib.',
-        '.iTKEDDDEDDQMudduSRGIILLIMV5m.',
-        'bDKwzDGGGMMscgDzgdxXUMQMXRL1Wb',
-        'iPEDyByyBwddxCzxCEsfgosstUQR5k',
-        'kPDGBdlfdfyOExwxxEOAhhhhoy0Q5q',
-        'kPDMsuMFFIDAAAAAFJFhejjjew2R5p',
-        'kPDLshhhhhhhhhhhhhhevOJOBw2R5p',
-        'kPDMtejeeeeeeeeejejvU1LVCu0R5p',
-        'kTEUsBOOOOJJJJJJJJJ02BZ0Cu2S5p',
-        'kTEGutllytNHKKKNNPNLacvlwxXM5p',
-        'kTELyflvJvBQ00QGR0MIfJBlfByI7p',
-        'kYMyfsUYgcsEccw4CdWs4Cx4tfGW7q',
-        'k1yfsB9ccswassMWaaSa4sa9OtfJ8p',
-        'qKfwJltcs94accWcgcGa4scwlXzn2r',
-        'pNfzJflgsWQcLsdddcsd4ustlUCn3r',
-        'k5EftB6waagsaax40aSgaax9JylJ8p',
-        'kYZGlwM92IR2EX62QX94E69XylL67q',
-        'k1BEJnvBDatddtBcffdfdzEvlO5V7q',
-        'm1GEFBvlEclBBlfllllllyvvDP3V8q',
-        'm1IWxG23WMXWWSM4EX2XM659KwWL8q',
-        'm1IXzzXINVPT2VxxZ4YYYTG4Cw4V8q',
-        'm1MLNuDWSHHHKwtzCNKPPY4zg22W8q',
-        'm1QGMVxuG0VKCuwCzFPY6Gsu36ZZ8q',
-        'p1MSIIXSwuGTKzGGCPYHssV9WRZW8r',
-        'k3RSIIES4VwwRWCCZWuuV4XMQSZZ8k',
-        'bR2HMSSRSZ6PxxKKxwN93LMVZ2W52b',
-        '.m71SRRRSSS26LxxN64VVSZZZZ58r.',
-        '.biV55555555799997778788881mb.',
-        '...bkqppqpqqpppqpqpqqqqqrmb...'
+        '.......xAADII.......',
+        '.....pssswyBGKH.....',
+        '.bafwmonorvzGLMO....',
+        'dafBrnkhknuyEJQWT...',
+        'daGwokhhknuyELQWWR..',
+        '.aiCrmkknqwzGMTW20..',
+        '.rajBsoquwzEJPUZ53..',
+        '..GedyByxzEJMSX263..',
+        '..LNucjDNPMMPUX277c.',
+        '..HKSPuglAU1115896ae',
+        '...OQUXXFqglxIVYRcaf',
+        '....RWZZ464RFtfbaab.',
+        '.....RY23578982.....',
+        '.......V000YV.......'
     )
     $word = @(
         '........######..##..##..........................##................##..##.........',
@@ -926,10 +917,27 @@ function Show-Intro {
             $gridW = $iw + $gapCols + $ww
             $iconYOff = [int][math]::Floor(($gridH - $ih) / 2.0)
             $wmYOff = [math]::Max(0, [int][math]::Floor(($gridH - $wh) / 2.0) - 1)
-            $tile = if (($gridW * 12) -le [math]::Max(720, $script:Cols * 10)) { 12 } else { 6 }
+            $cellH = [math]::Max(10, $script:CellHeightPx)
+            $tile = if (($gridW * 12) -le [math]::Max(720, $script:Cols * 10) -and $gridH -le 18) { 12 } else { 6 }
             $imgHPx = $gridH * $tile + $(if ($useDiv) { 6 } else { 0 }) + 1
-            $reserve = [math]::Max(8, [int][math]::Ceiling($imgHPx / 18.0) + 1)
-            Out-Raw (("`n" * $reserve) + "$E[${reserve}A${E}7")
+            $sixelRows = [math]::Max(4, [int][math]::Ceiling($imgHPx / [double]$cellH))
+            if (($sixelRows + 3) -gt $script:TermRows -and $tile -eq 12) {
+                $tile = 6
+                $imgHPx = $gridH * $tile + $(if ($useDiv) { 6 } else { 0 }) + 1
+                $sixelRows = [math]::Max(4, [int][math]::Ceiling($imgHPx / [double]$cellH))
+            }
+            $reserve = [math]::Min([math]::Max(4, $script:TermRows - 3), $sixelRows + 1)
+            # Pre-reserve viewport rows and lock to exact 1-indexed viewport row using CUP bounce
+            # (defeats Windows ConPTY cursor-dedup so every frame overwrites in place with zero scrolling!)
+            Out-Raw (("`n" * $reserve) + "$E[${reserve}A")
+            $startRow = [math]::Max(1, $script:TermRows - $reserve)
+            try {
+                $curRow = ($Host.UI.RawUI.CursorPosition.Y - $Host.UI.RawUI.WindowPosition.Y) + 1
+                if ($curRow -ge 1 -and $curRow -le $script:TermRows) { $startRow = $curRow }
+            } catch { }
+            $startRow = [math]::Max(1, [math]::Min($startRow, [math]::Max(1, $script:TermRows - $sixelRows)))
+            $bounceRow = [math]::Min($script:TermRows, $startRow + 1)
+            $endRow = [math]::Min($script:TermRows, $startRow + $sixelRows)
             $rgbFlat = New-Object 'int[]' ($gridW * $gridH)
             $divFlat = if ($useDiv) { New-Object 'int[]' $gridW } else { $null }
             $sBoost = if ($wstyle -eq 'outline') { 1.15 } else { 1.0 }
@@ -1014,10 +1022,10 @@ function Show-Intro {
                     }
                 }
                 $sixel = [EzInstall.SixelEncoder]::Encode($gridW, $gridH, $rgbFlat, $divFlat, $tile)
-                Out-Raw ("${E}8  " + $sixel)
+                Out-Raw ("$E[${bounceRow};1H$E[${startRow};1H  " + $sixel)
                 if ($f -lt $last) { Start-Sleep -Milliseconds 30 }
             }
-            Out-Raw "`n"
+            Out-Raw "$E[${startRow};1H$E[${endRow};1H`n"
             $badgeStr = if ($useBadge) { "$pillBg$pillRim$pillBar$pillFg$Bold $badgeTxt $pillRim$pillBar$Reset  " } else { '' }
             $tagJoined = ($tagLines | Where-Object { $_ }) -join ' '
             if ($tagJoined -or $badgeStr) {

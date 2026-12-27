@@ -36,7 +36,7 @@ set -eu
 
 APP_NAME="c64u-studio"
 HOMEPAGE="github.com/asteng88/C64U-Studio"
-PUBLISHER="station88"
+PUBLISHER="studio88"
 APP_ID="io.github.asteng88.c64u-studio"
 DEFAULT_APP_TYPE="desktop"
 CATEGORIES="Development;"
@@ -192,30 +192,54 @@ header() {
 }
 
 detect_sixel() {
+    SIXEL_OK=0
+    CELL_H=18
     gmode=$(printf '%s' "${GFX_MODE:-auto}" | tr 'A-Z' 'a-z')
     case "$gmode" in
-        halfblock | half | text | ansi | off | none) printf '0'; return 0 ;;
-        sixel) printf '1'; return 0 ;;
+        halfblock | half | text | ansi | off | none) return 0 ;;
+        sixel) SIXEL_OK=1 ;;
     esac
     if [ "${EZINSTALL_NO_GFX:-0}" = "1" ] || [ -n "${NO_COLOR:-}" ]; then
-        printf '0'; return 0
+        SIXEL_OK=0; return 0
     fi
     case "${TERM_PROGRAM:-}" in
-        WezTerm | wezterm | mintty) printf '1'; return 0 ;;
+        WezTerm | wezterm | mintty) SIXEL_OK=1 ;;
     esac
     case "${TERM:-}" in
-        *foot* | *mlterm*) printf '1'; return 0 ;;
+        *foot* | *mlterm*) SIXEL_OK=1 ;;
     esac
-    # Active DA1 probe with 100ms timeout (catches Windows Terminal 1.22+ WSL2, Konsole, xterm)
+    # Query cell pixel height (CSI 16t) + DA1 Sixel capability (ESC[c) in one 100ms round-trip
     if [ -r /dev/tty ] && [ -w /dev/tty ] && have stty; then
         old_tty=$(stty -g </dev/tty 2>/dev/null || true)
         if [ -n "$old_tty" ]; then
             stty raw -echo min 0 time 1 </dev/tty 2>/dev/null || true
-            printf '\033[c' >/dev/tty 2>/dev/null || true
-            da1=$(dd bs=64 count=1 </dev/tty 2>/dev/null | tr -cd '\033[0-9;?c' || true)
+            printf '\033[16t\033[c' >/dev/tty 2>/dev/null || true
+            da1=$(dd bs=96 count=1 </dev/tty 2>/dev/null | tr -cd '\033[0-9;?ct' || true)
             stty "$old_tty" </dev/tty 2>/dev/null || true
+            ch=$(printf '%s' "$da1" | sed -n 's/.*\[6;\([0-9][0-9]*\);[0-9][0-9]*t.*/\1/p')
+            case "$ch" in
+                "" | *[!0-9]*) ;;
+                *) [ "$ch" -ge 8 ] && [ "$ch" -le 96 ] && CELL_H=$ch ;;
+            esac
             case "$da1" in
-                *"?4;"* | *";4;"* | *";4c"*) printf '1'; return 0 ;;
+                *"?4;"* | *";4;"* | *";4c"*) SIXEL_OK=1 ;;
+            esac
+        fi
+    fi
+}
+
+query_cursor_row_sh() {
+    if [ -r /dev/tty ] && [ -w /dev/tty ] && have stty; then
+        old_tty=$(stty -g </dev/tty 2>/dev/null || true)
+        if [ -n "$old_tty" ]; then
+            stty raw -echo min 0 time 1 </dev/tty 2>/dev/null || true
+            printf '\033[6n' >/dev/tty 2>/dev/null || true
+            dsr=$(dd bs=32 count=1 </dev/tty 2>/dev/null | tr -cd '\033[0-9;R' || true)
+            stty "$old_tty" </dev/tty 2>/dev/null || true
+            row=$(printf '%s' "$dsr" | sed -n 's/.*\[\([0-9][0-9]*\);[0-9][0-9]*R.*/\1/p')
+            case "$row" in
+                "" | *[!0-9]*) ;;
+                *) printf '%s' "$row"; return 0 ;;
             esac
         fi
     fi
@@ -227,12 +251,22 @@ intro() {
     seed_val=$(date +%s 2>/dev/null || echo 7)
     badge_txt="latest"
     [ -z "${VERSION:-}" ] || badge_txt="v${VERSION#v}"
-    use_sixel=$(detect_sixel)
+    detect_sixel
+    use_sixel=$SIXEL_OK
+    cell_h=$CELL_H
+    s_start_row=0
+    if [ "$use_sixel" = 1 ]; then
+        s_res_pre=$((term_rows > 17 ? 14 : term_rows - 3))
+        i_pre=0
+        while [ "$i_pre" -lt "$s_res_pre" ]; do printf '\n'; i_pre=$((i_pre + 1)); done
+        printf '\033[%dA' "$s_res_pre"
+        s_start_row=$(query_cursor_row_sh)
+    fi
     "$AWK_BIN" -v depth="$depth" -v cols="$cols" -v term_rows="$term_rows" \
         -v anim="${ANIMATION:-$DEFAULT_ANIMATION}" -v rseed="$seed_val" \
         -v wstyle="${WORDMARK_STYLE:-bevel}" -v use_shine="${GLASS_SHINE:-1}" \
         -v use_div="${HEADER_DIVIDER:-1}" -v use_badge="${VERSION_BADGE:-1}" -v badge_txt="$badge_txt" \
-        -v use_sixel="$use_sixel" \
+        -v use_sixel="$use_sixel" -v cell_h="$cell_h" -v s_start_row="$s_start_row" \
         -v app_name="$APP_NAME" -v homepage="$HOMEPAGE" \
         -v tag1="$TAG1" -v tag2="$TAG2" -v tag3="$TAG3" \
         -v ar="$ACCENT_R" -v ag="$ACCENT_G" -v ab="$ACCENT_B" \
@@ -423,7 +457,8 @@ intro() {
         function render_sixel_frame(f,    gap_c, gw, gh, iy0, wy0, tile, lit_w, img_w, img_h, sp, s_prog, mid, step, front, sboost, x, y, py, dst_y, lr, show_col, kt, pr_v, pg_v, pb_v, sk_w, ci, bg_b, out_s, ov, ov_b, cur, px_s, c_seen, ci_k, div_w, show_w, spark_x, t, dr, dg, db, sd, k) {
             gap_c = 3; gh = max2(ih, wh + 2); gw = iw + gap_c + ww
             iy0 = int((gh - ih) / 2); wy0 = max2(0, int((gh - wh) / 2) - 1)
-            tile = (gw * 12 <= max2(720, cols * 10)) ? 12 : 6
+            tile = (gw * 12 <= max2(720, cols * 10) && gh <= 18) ? 12 : 6
+            if (int((gh * tile + (use_div == 1 ? 6 : 0) + cell_h) / cell_h) + 3 > term_rows && tile == 12) tile = 6
             lit_w = tile - 1; img_w = gw * tile + 1; img_h = gh * tile + (use_div == 1 ? 6 : 0) + 1
             delete sp_map; sp_cnt = 0; sp_defs = "#0;2;4;6;10"
             delete sgrid; delete sdiv
@@ -757,17 +792,23 @@ intro() {
             }
             if (use_sixel == 1 && wide == 1) {
                 s_gh = max2(ih, wh + 2); s_gw = iw + 3 + ww
-                s_tile = (s_gw * 12 <= max2(720, cols * 10)) ? 12 : 6
+                s_tile = (s_gw * 12 <= max2(720, cols * 10) && s_gh <= 18) ? 12 : 6
                 s_ih = s_gh * s_tile + (use_div == 1 ? 6 : 0) + 1
-                s_res = max2(8, int((s_ih + 17) / 18) + 1)
-                for (ri = 0; ri < s_res; ri++) printf "\n"
-                printf "\033[%dA\0337", s_res; fflush()
+                s_rows = max2(4, int((s_ih + cell_h - 1) / cell_h))
+                if (s_rows + 3 > term_rows && s_tile == 12) {
+                    s_tile = 6; s_ih = s_gh * s_tile + (use_div == 1 ? 6 : 0) + 1
+                    s_rows = max2(4, int((s_ih + cell_h - 1) / cell_h))
+                }
+                sr0 = (s_start_row > 0) ? s_start_row : max2(1, term_rows - s_rows - 1)
+                sr0 = max2(1, min2(sr0, max2(1, term_rows - s_rows)))
+                sr_b = min2(term_rows, sr0 + 1)
+                sr_e = min2(term_rows, sr0 + s_rows)
                 for (f = 0; f <= last; f++) {
-                    printf "\0338  %s", render_sixel_frame(f)
+                    printf "\033[%d;1H\033[%d;1H  %s", sr_b, sr0, render_sixel_frame(f)
                     fflush()
                     if (f < last) system("sleep 0.03")
                 }
-                printf "\n"
+                printf "\033[%d;1H\033[%d;1H\n", sr0, sr_e
                 b_str = (use_badge == 1) ? (pill_bg pill_rim "│" pill_fg "\033[1m " badge_txt " " pill_rim "│\033[0m  ") : ""
                 if (full_tag != "" || b_str != "") {
                     printf "  %s\033[2m%s\033[0m\n", b_str, clamp_str(full_tag, max2(20, cols - 18))
@@ -795,98 +836,82 @@ intro() {
                 }
             }
         }' <<'EOF'
-P a 207 223 231
-P b 100 219 247
-P c 163 185 179
-P d 139 163 175
-P e 100 175 145
-P f 102 163 168
-P g 136 148 148
-P h 225 117 48
-P i 68 158 207
-P j 79 163 145
-P k 66 154 202
-P l 94 145 164
-P m 62 151 198
-P n 72 147 184
-P o 140 124 124
-P p 61 148 196
-P q 60 147 193
-P r 59 143 191
-P s 103 123 136
-P t 84 117 132
-P u 96 110 124
-P v 60 115 142
-P w 82 99 109
-P x 80 91 100
-P y 61 94 109
-P z 66 85 98
-P A 78 77 96
-P B 51 83 104
-P C 61 76 85
-P D 51 73 92
-P E 44 72 89
-P F 70 59 77
-P G 43 62 76
-P H 50 59 70
-P I 38 60 77
-P J 27 61 94
-P K 47 55 65
-P L 38 54 68
-P M 31 52 69
-P N 38 49 60
-P O 19 53 86
-P P 43 46 57
-P Q 29 48 63
-P R 29 44 58
-P S 28 41 55
-P T 37 37 45
-P U 19 42 64
-P V 27 38 48
-P W 22 36 50
-P X 15 37 56
-P Y 28 31 41
-P Z 22 32 42
-P 0 14 31 47
-P 1 27 23 30
-P 2 15 25 38
-P 3 17 18 26
-P 4 4 17 32
-P 5 17 11 16
-P 6 4 12 24
-P 7 16 6 9
-P 8 13 1 3
-P 9 2 2 7
-I ...bikkikikkkikkkkkkkkmmmib...
-I .biEPPPPPPPPT3Y13TTTTTYY11Qib.
-I .iTKEDDDEDDQMudduSRGIILLIMV5m.
-I bDKwzDGGGMMscgDzgdxXUMQMXRL1Wb
-I iPEDyByyBwddxCzxCEsfgosstUQR5k
-I kPDGBdlfdfyOExwxxEOAhhhhoy0Q5q
-I kPDMsuMFFIDAAAAAFJFhejjjew2R5p
-I kPDLshhhhhhhhhhhhhhevOJOBw2R5p
-I kPDMtejeeeeeeeeejejvU1LVCu0R5p
-I kTEUsBOOOOJJJJJJJJJ02BZ0Cu2S5p
-I kTEGutllytNHKKKNNPNLacvlwxXM5p
-I kTELyflvJvBQ00QGR0MIfJBlfByI7p
-I kYMyfsUYgcsEccw4CdWs4Cx4tfGW7q
-I k1yfsB9ccswassMWaaSa4sa9OtfJ8p
-I qKfwJltcs94accWcgcGa4scwlXzn2r
-I pNfzJflgsWQcLsdddcsd4ustlUCn3r
-I k5EftB6waagsaax40aSgaax9JylJ8p
-I kYZGlwM92IR2EX62QX94E69XylL67q
-I k1BEJnvBDatddtBcffdfdzEvlO5V7q
-I m1GEFBvlEclBBlfllllllyvvDP3V8q
-I m1IWxG23WMXWWSM4EX2XM659KwWL8q
-I m1IXzzXINVPT2VxxZ4YYYTG4Cw4V8q
-I m1MLNuDWSHHHKwtzCNKPPY4zg22W8q
-I m1QGMVxuG0VKCuwCzFPY6Gsu36ZZ8q
-I p1MSIIXSwuGTKzGGCPYHssV9WRZW8r
-I k3RSIIES4VwwRWCCZWuuV4XMQSZZ8k
-I bR2HMSSRSZ6PxxKKxwN93LMVZ2W52b
-I .m71SRRRSSS26LxxN64VVSZZZZ58r.
-I .biV55555555799997778788881mb.
-I ...bkqppqpqqpppqpqpqqqqqrmb...
+P a 255 255 255
+P b 235 255 255
+P c 226 248 255
+P d 218 247 255
+P e 207 240 254
+P f 206 237 255
+P g 206 232 247
+P h 184 227 246
+P i 181 225 247
+P j 179 222 244
+P k 177 223 244
+P l 185 217 240
+P m 164 223 246
+P n 163 217 241
+P o 157 214 240
+P p 146 215 255
+P q 159 207 234
+P r 146 209 240
+P s 136 203 241
+P t 153 195 229
+P u 143 195 229
+P v 130 193 232
+P w 125 188 229
+P x 125 181 222
+P y 117 181 223
+P z 112 173 218
+P A 113 167 213
+P B 102 171 221
+P C 95 164 216
+P D 102 161 210
+P E 98 159 210
+P F 110 152 199
+P G 92 156 210
+P H 101 148 211
+P I 96 147 202
+P J 83 143 199
+P K 86 140 205
+P L 78 137 197
+P M 75 134 196
+P N 62 134 197
+P O 81 124 184
+P P 65 130 193
+P Q 67 121 183
+P R 79 113 176
+P S 57 119 184
+P T 67 113 177
+P U 56 113 179
+P V 70 104 162
+P W 57 101 170
+P X 50 102 169
+P Y 61 90 147
+P Z 49 93 162
+P 0 59 86 142
+P 1 28 92 165
+P 2 48 82 148
+P 3 46 75 142
+P 4 33 77 148
+P 5 28 71 142
+P 6 26 64 133
+P 7 29 57 123
+P 8 11 48 121
+P 9 3 36 110
+I .......xAADII.......
+I .....pssswyBGKH.....
+I .bafwmonorvzGLMO....
+I dafBrnkhknuyEJQWT...
+I daGwokhhknuyELQWWR..
+I .aiCrmkknqwzGMTW20..
+I .rajBsoquwzEJPUZ53..
+I ..GedyByxzEJMSX263..
+I ..LNucjDNPMMPUX277c.
+I ..HKSPuglAU1115896ae
+I ...OQUXXFqglxIVYRcaf
+I ....RWZZ464RFtfbaab.
+I .....RY23578982.....
+I .......V000YV.......
 W ........######..##..##..........................##................##..##.........
 W ........######..##..##..........................##................##..##.........
 W .#####..##......##..##..##..##.........#####..######..##..##...#####.......####..

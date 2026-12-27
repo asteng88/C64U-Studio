@@ -6,7 +6,7 @@ repo = "asteng88/C64U-Studio"
 name = "c64u-studio"
 tagline = "Commodore 64 Ultimate (C64U) Multi-Language IDE, Sprite Studio, and AI Hardware Development Suite for 6502 assembly, C (Oscar64), Python, BASIC, and SID."
 homepage = "github.com/asteng88/C64U-Studio"
-publisher = "station88"
+publisher = "studio88"
 app_id = "io.github.asteng88.c64u-studio"
 app_type = "desktop"
 categories = ["Development"]
@@ -18,10 +18,8 @@ wordmark_style = "bevel"
 glass_shine = true
 header_divider = true
 version_badge = true
-icon = "icons/C64U Studio.svg"
-icon_mount = "raw"
-icon_size = 30
-icon_colors = 62
+icon_preset = "orb"
+icon_size = 20
 wordmark = "c64u-studio"
 
 [release]
