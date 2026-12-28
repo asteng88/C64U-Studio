@@ -12,6 +12,7 @@ C64U Studio's ModernTtk Fluent UI style:
 """
 from __future__ import annotations
 
+import os
 import tempfile
 import threading
 import tkinter as tk
@@ -337,11 +338,25 @@ class UpdateDialog:
             if self.status_lbl is not None:
                 self.status_lbl.configure(text="Installing update and restarting C64U Studio...")
             self.dlg.update_idletasks()
-            new_exe = replace_executable_in_place(downloaded_asset)
             if self._on_prepare_relaunch is not None:
                 self._on_prepare_relaunch()
+            new_exe = replace_executable_in_place(downloaded_asset)
             if not last_update_deferred_relaunch():
                 relaunch_executable(new_exe)
-            self.dlg.after(50, lambda: self.parent.root.destroy())
+
+            def _exit_for_update() -> None:
+                try:
+                    if hasattr(self.parent, "action_quit"):
+                        self.parent.action_quit()
+                    elif self.parent.root.winfo_exists():
+                        self.parent.root.quit()
+                        self.parent.root.destroy()
+                finally:
+                    # In frozen builds, terminate immediately so no lingering thread holds
+                    # Windows DLL/EXE locks while the post-exit updater swaps the folder.
+                    if is_frozen_executable():
+                        os._exit(0)
+
+            self.dlg.after(50, _exit_for_update)
         except Exception as exc:
             self._on_error(str(exc))

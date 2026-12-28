@@ -4,6 +4,17 @@ All notable changes to **C64U Studio** are documented in this file.
 
 ---
 
+## [0.3.10] — 2026-12-27 — Silent Windows 11 Auto-Updater Fix
+
+### Fixes
+- **Eliminated recurring Windows Terminal `find "<PID>"` popup loop during auto-updates (`updater.py`)**:
+  - Replaced the `cmd.exe` batch swapper (`tasklist | find` + `ping` loop launched with conflicting `DETACHED_PROCESS | CREATE_NO_WINDOW`) with a truly hidden PowerShell `.NET` swapper (`[System.Diagnostics.Process]::GetProcessById`, `[System.IO.Directory]::Move`, `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`, `SW_HIDE`, `cwd=%TEMP%`) that spawns zero child console windows and never holds a directory handle on the install folder.
+  - Preferred the full self-contained `C64U-Studio-v<ver>-windows-x64.zip` release bundle over `-portable.zip` during Windows auto-updates so bundled KickAssembler, portable JRE, and Oscar64 toolchains are preserved.
+- **Clean immediate shutdown on update handoff (`update_dialog.py`)**:
+  - Saves dirty tabs before staging, shuts down background servers via `action_quit()`, and exits frozen executables cleanly (`os._exit(0)`) so Windows releases `.exe`/`.dll` locks immediately.
+
+---
+
 ## [0.3.9] — 2026-12-26 — Firmware 1.2.1 FTP Build Server, 1581 `.d81` Export, Per-Title Drive `.cfg`, VICE 3.11 Deploy & Python 3.11+
 
 ### Highlights

@@ -1130,9 +1130,11 @@ def test_macos_basic_readonly_build_and_java_cc65_toolchain_bundling(
 def test_windows_deferred_onedir_update_handles_winerror_32(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify Windows WinError 32 on locked onedir folder falls back cleanly to a detached post-exit swapper."""
+    """Verify Windows WinError 32 on locked onedir folder uses a hidden PowerShell .NET swapper (no cmd/find popup loop)."""
     import os
+    import subprocess as _sp
     import sys as _sys
+    import tempfile as _tf
     from c64u_studio import updater as upd_mod
 
     app_dir = tmp_path / "C64U-Studio"
@@ -1140,10 +1142,10 @@ def test_windows_deferred_onedir_update_handles_winerror_32(
     cur_exe = app_dir / "C64U-Studio.exe"
     cur_exe.write_bytes(b"OLD_EXE")
 
-    dl_zip = tmp_path / "C64U-Studio-v0.3.6-windows-x64.zip"
+    dl_zip = tmp_path / "C64U-Studio-v0.3.10-windows-x64.zip"
     with zipfile.ZipFile(dl_zip, "w") as zf:
-        zf.writestr("C64U-Studio/C64U-Studio.exe", b"NEW_EXE_036")
-        zf.writestr("C64U-Studio/VERSION", "0.3.6\n")
+        zf.writestr("C64U-Studio/C64U-Studio.exe", b"NEW_EXE_0310")
+        zf.writestr("C64U-Studio/VERSION", "0.3.10\n")
 
     orig_replace = os.replace
 
@@ -1154,10 +1156,15 @@ def test_windows_deferred_onedir_update_handles_winerror_32(
             raise err
         return orig_replace(src, dst)
 
-    launched_cmds: list[list[str]] = []
+    launched: list[tuple[list[str], dict]] = []
+
+    def _fake_popen(cmd, **kw):
+        launched.append(([str(c) for c in cmd], kw))
+        return mock.Mock()
+
     monkeypatch.setattr(_sys, "platform", "win32")
     monkeypatch.setattr(upd_mod.os, "replace", _locked_replace)
-    monkeypatch.setattr(upd_mod.subprocess, "Popen", lambda cmd, **_kw: launched_cmds.append([str(c) for c in cmd]) or mock.Mock())
+    monkeypatch.setattr(upd_mod.subprocess, "Popen", _fake_popen)
 
     result_exe = replace_executable_in_place(dl_zip, current_exe=cur_exe, schedule_cleanup=True)
     assert result_exe == cur_exe.resolve()
@@ -1165,16 +1172,51 @@ def test_windows_deferred_onedir_update_handles_winerror_32(
 
     staged_new = app_dir.with_name("C64U-Studio.new")
     assert staged_new.is_dir()
-    assert (staged_new / "C64U-Studio.exe").read_bytes() == b"NEW_EXE_036"
-    assert len(launched_cmds) == 1
-    assert launched_cmds[0][0].lower() == "cmd.exe"
-    swap_script = Path(launched_cmds[0][2])
-    assert swap_script.is_file()
+    assert (staged_new / "C64U-Studio.exe").read_bytes() == b"NEW_EXE_0310"
+    assert len(launched) == 1
+    cmd, kw = launched[0]
+    assert "powershell" in Path(cmd[0]).name.lower()
+    assert "-File" in cmd
+    # Never combine DETACHED_PROCESS with CREATE_NO_WINDOW (triggers Windows 11 Terminal popups)
+    detached_flag = getattr(_sp, "DETACHED_PROCESS", 0x00000008)
+    no_window_flag = getattr(_sp, "CREATE_NO_WINDOW", 0x08000000)
+    assert (kw["creationflags"] & no_window_flag) != 0
+    assert (kw["creationflags"] & detached_flag) == 0
+    assert Path(kw["cwd"]).resolve() == Path(_tf.gettempdir()).resolve()
+
+    swap_script = Path(cmd[cmd.index("-File") + 1])
+    assert swap_script.is_file() and swap_script.suffix == ".ps1"
     script_txt = swap_script.read_text(encoding="utf-8")
-    assert "tasklist /FI" in script_txt
-    assert "move /Y" in script_txt
+    # Pure .NET wait + directory swap — never spawns cmd.exe/tasklist/find/ping console loops
+    assert "[System.Diagnostics.Process]::GetProcessById" in script_txt
+    assert "[System.IO.Directory]::Move" in script_txt
     assert "C64U-Studio.exe" in script_txt
+    assert "tasklist" not in script_txt.lower()
+    assert 'find "' not in script_txt.lower()
     swap_script.unlink(missing_ok=True)
+
+
+def test_find_platform_asset_prefers_full_windows_zip_over_portable() -> None:
+    assets = [
+        {
+            "name": "C64U-Studio-0.3.9-windows-x64-portable.zip",
+            "browser_download_url": "https://github.com/x/y/releases/download/v0.3.9/C64U-Studio-0.3.9-windows-x64-portable.zip",
+            "size": 41_000_000,
+        },
+        {
+            "name": "C64U-Studio-0.3.9-windows-x64-setup.exe",
+            "browser_download_url": "https://github.com/x/y/releases/download/v0.3.9/C64U-Studio-0.3.9-windows-x64-setup.exe",
+            "size": 31_000_000,
+        },
+        {
+            "name": "C64U-Studio-v0.3.9-windows-x64.zip",
+            "browser_download_url": "https://github.com/x/y/releases/download/v0.3.9/C64U-Studio-v0.3.9-windows-x64.zip",
+            "size": 82_000_000,
+        },
+    ]
+    name, _url, size = find_platform_asset(assets, platform_name="win32")
+    assert name == "C64U-Studio-v0.3.9-windows-x64.zip"
+    assert size == 82_000_000
 
 
 

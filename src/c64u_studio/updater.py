@@ -147,8 +147,9 @@ def find_platform_asset(
         return "c64u" in low or "c64-studio" in low or "c64_studio" in low
 
     if plat.startswith("win"):
-        # 1. Prefer C64U-Studio Windows .zip bundle or .exe (not Setup)
+        # 1. Prefer full self-contained C64U-Studio Windows .zip bundle (over portable-only .zip or raw .exe)
         for pred in (
+            lambda l: _is_studio_named(l) and not _is_installer_only(l) and ("win" in l) and ("portable" not in l) and l.endswith(".zip"),
             lambda l: _is_studio_named(l) and not _is_installer_only(l) and ("win" in l) and l.endswith(".zip"),
             lambda l: _is_studio_named(l) and not _is_installer_only(l) and l.endswith(".exe"),
             lambda l: _is_studio_named(l) and not _is_installer_only(l) and l.endswith(".zip") and not any(x in l for x in ("linux", "mac", "darwin", "osx")),
@@ -443,16 +444,51 @@ def cleanup_old_executable(exe_path: Optional[Path] = None) -> None:
             pass
 
 
+def _windows_hidden_popen_kwargs() -> dict[str, Any]:
+    """Return subprocess.Popen kwargs for a truly hidden Windows helper process.
+
+    Important: NEVER combine ``DETACHED_PROCESS`` with ``CREATE_NO_WINDOW`` for
+    console hosts (``cmd.exe`` / ``powershell.exe``). On Windows 11 with Windows
+    Terminal as the default console host, ``DETACHED_PROCESS`` detaches the
+    console and causes every child console utility (such as ``tasklist``, ``find``,
+    or ``ping``) to pop up a new visible Windows Terminal window on every loop tick.
+    """
+    flags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    )
+    kwargs: dict[str, Any] = {
+        "cwd": tempfile.gettempdir(),
+        "creationflags": flags,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if hasattr(subprocess, "STARTUPINFO") and hasattr(subprocess, "STARTF_USESHOWWINDOW"):
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = si
+    return kwargs
+
+
+def _ps_quote(value: str) -> str:
+    """Single-quote a literal string safely for PowerShell."""
+    return "'" + value.replace("'", "''") + "'"
+
+
 def _schedule_delete_old_backup(old_path: Path) -> None:
     try:
         if sys.platform == "win32":
-            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            escaped = str(old_path).replace("'", "''")
-            ps_cmd = f"Start-Sleep -Seconds 2; Remove-Item -LiteralPath '{escaped}' -Recurse -Force -ErrorAction SilentlyContinue"
+            ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+            ps_cmd = (
+                "Start-Sleep -Seconds 2; "
+                f"Remove-Item -LiteralPath {_ps_quote(str(old_path))} -Recurse -Force -ErrorAction SilentlyContinue"
+            )
             subprocess.Popen(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
-                creationflags=creation_flags,
-                close_fds=True,
+                [ps_exe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+                **_windows_hidden_popen_kwargs(),
             )
         else:
             subprocess.Popen(
@@ -534,71 +570,99 @@ def _schedule_windows_dir_swap(
     downloaded_archive: Optional[Path] = None,
     wait_pid: Optional[int] = None,
 ) -> Path:
-    """Launch a detached hidden Windows helper script that swaps a locked onedir bundle after exit.
+    """Launch a hidden Windows PowerShell helper that swaps a locked onedir bundle after exit.
 
-    Windows forbids renaming a directory containing a running `.exe` or loaded `.dll`s
-    (`WinError 32`). This helper waits for the current Studio PID to exit, moves
-    ``app_dir -> backup_dir`` and ``staged_dir -> app_dir`` (rolling back on failure),
-    deletes ``backup_dir``, relaunches the updated executable, and removes itself.
+    Windows forbids renaming a directory containing a running ``.exe`` or loaded ``.dll``s
+    (``WinError 32``). This helper runs entirely in-process via .NET APIs (spawning zero
+    child console tools like ``tasklist``, ``find``, or ``ping``) and runs from ``%TEMP%``
+    with ``CREATE_NO_WINDOW`` (never ``DETACHED_PROCESS``) so Windows 11 Terminal never
+    pops up repeated console windows and the helper never holds a working-directory lock on
+    ``app_dir``.
     """
     pid = int(os.getpid() if wait_pid is None else wait_pid)
-    script_path = Path(tempfile.gettempdir()) / f"c64u_apply_update_{pid}.cmd"
+    script_path = Path(tempfile.gettempdir()) / f"c64u_apply_update_{pid}.ps1"
     exe_path = app_dir / exe_name
-    dl_del = f'del /F /Q "{downloaded_archive}" >nul 2>&1\r\n' if downloaded_archive is not None else ""
+    dl_str = str(downloaded_archive) if downloaded_archive is not None else ""
 
     script_body = (
-        "@echo off\r\n"
-        "setlocal enableextensions\r\n"
-        f'set "APP_DIR={app_dir}"\r\n'
-        f'set "NEW_DIR={staged_dir}"\r\n'
-        f'set "OLD_DIR={backup_dir}"\r\n'
-        f'set "EXE_PATH={exe_path}"\r\n'
-        "REM Wait up to 30 seconds for running C64U Studio PID to exit and release DLL locks\r\n"
-        "for /L %%I in (1,1,60) do (\r\n"
-        f'  tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
-        "  if errorlevel 1 goto :do_swap\r\n"
-        "  ping -n 1 -w 500 127.0.0.1 >nul\r\n"
-        ")\r\n"
-        ":do_swap\r\n"
-        'if exist "%OLD_DIR%" rmdir /S /Q "%OLD_DIR%" >nul 2>&1\r\n'
-        "REM Retry directory rename while Windows finishes releasing file handles\r\n"
-        "set SWAPPED=0\r\n"
-        "for /L %%R in (1,1,20) do (\r\n"
-        '  move /Y "%APP_DIR%" "%OLD_DIR%" >nul 2>&1\r\n'
-        '  if not exist "%APP_DIR%" (\r\n'
-        "    set SWAPPED=1\r\n"
-        "    goto :move_new\r\n"
-        "  )\r\n"
-        "  ping -n 1 -w 500 127.0.0.1 >nul\r\n"
-        ")\r\n"
-        "if %SWAPPED%==0 goto :fallback_launch\r\n"
-        ":move_new\r\n"
-        'move /Y "%NEW_DIR%" "%APP_DIR%" >nul 2>&1\r\n'
-        'if not exist "%EXE_PATH%" (\r\n'
-        "  REM Roll back if moving the new directory failed\r\n"
-        '  if exist "%OLD_DIR%" move /Y "%OLD_DIR%" "%APP_DIR%" >nul 2>&1\r\n'
-        "  goto :fallback_launch\r\n"
-        ")\r\n"
-        'if exist "%OLD_DIR%" rmdir /S /Q "%OLD_DIR%" >nul 2>&1\r\n'
-        f"{dl_del}"
-        ":fallback_launch\r\n"
-        'if exist "%EXE_PATH%" start "" "%EXE_PATH%"\r\n'
-        'del /F /Q "%~f0" >nul 2>&1\r\n'
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n"
+        f"$targetPid = {pid}\r\n"
+        f"$appDir = {_ps_quote(str(app_dir))}\r\n"
+        f"$newDir = {_ps_quote(str(staged_dir))}\r\n"
+        f"$oldDir = {_ps_quote(str(backup_dir))}\r\n"
+        f"$exePath = {_ps_quote(str(exe_path))}\r\n"
+        f"$dlFile = {_ps_quote(dl_str)}\r\n"
+        "\r\n"
+        "# Wait up to 30 seconds for the running C64U Studio PID to exit (pure .NET, zero child consoles)\r\n"
+        "$deadline = [DateTime]::UtcNow.AddSeconds(30)\r\n"
+        "while ([DateTime]::UtcNow -lt $deadline) {\r\n"
+        "  try {\r\n"
+        "    $proc = [System.Diagnostics.Process]::GetProcessById($targetPid)\r\n"
+        "    if ($proc.HasExited) { break }\r\n"
+        "    $null = $proc.WaitForExit(500)\r\n"
+        "  } catch {\r\n"
+        "    break\r\n"
+        "  }\r\n"
+        "}\r\n"
+        "Start-Sleep -Milliseconds 350\r\n"
+        "\r\n"
+        "if (Test-Path -LiteralPath $oldDir) {\r\n"
+        "  Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue\r\n"
+        "}\r\n"
+        "\r\n"
+        "# Retry atomic directory swap while Windows finishes releasing DLL handles\r\n"
+        "$swapped = $false\r\n"
+        "for ($attempt = 0; $attempt -lt 25; $attempt++) {\r\n"
+        "  try {\r\n"
+        "    if (Test-Path -LiteralPath $appDir) {\r\n"
+        "      [System.IO.Directory]::Move($appDir, $oldDir)\r\n"
+        "    }\r\n"
+        "    if (-not (Test-Path -LiteralPath $appDir)) {\r\n"
+        "      $swapped = $true\r\n"
+        "      break\r\n"
+        "    }\r\n"
+        "  } catch {\r\n"
+        "    Start-Sleep -Milliseconds 400\r\n"
+        "  }\r\n"
+        "}\r\n"
+        "\r\n"
+        "if ($swapped) {\r\n"
+        "  try {\r\n"
+        "    [System.IO.Directory]::Move($newDir, $appDir)\r\n"
+        "  } catch {\r\n"
+        "    if ((-not (Test-Path -LiteralPath $appDir)) -and (Test-Path -LiteralPath $oldDir)) {\r\n"
+        "      try { [System.IO.Directory]::Move($oldDir, $appDir) } catch {}\r\n"
+        "    }\r\n"
+        "  }\r\n"
+        "}\r\n"
+        "\r\n"
+        "if ((Test-Path -LiteralPath $exePath) -and (Test-Path -LiteralPath $oldDir)) {\r\n"
+        "  Remove-Item -LiteralPath $oldDir -Recurse -Force -ErrorAction SilentlyContinue\r\n"
+        "}\r\n"
+        "if ($dlFile -and (Test-Path -LiteralPath $dlFile)) {\r\n"
+        "  Remove-Item -LiteralPath $dlFile -Force -ErrorAction SilentlyContinue\r\n"
+        "}\r\n"
+        "if (Test-Path -LiteralPath $exePath) {\r\n"
+        "  Start-Process -FilePath $exePath -WorkingDirectory $appDir\r\n"
+        "}\r\n"
+        "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
     )
     script_path.write_text(script_body, encoding="utf-8", newline="")
 
-    flags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    )
+    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
     subprocess.Popen(
-        ["cmd.exe", "/C", str(script_path)],
-        creationflags=flags,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
+        [
+            ps_exe,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(script_path),
+        ],
+        **_windows_hidden_popen_kwargs(),
     )
     return script_path
 

@@ -2,7 +2,7 @@
 ; Compiles via ISCC.exe in GitHub Actions with icons\C64U Studio.ico embedded.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.9"
+  #define AppVersion "0.3.10"
 #endif
 
 #define AppName "C64U Studio"
