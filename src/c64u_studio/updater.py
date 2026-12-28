@@ -478,10 +478,17 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _find_windows_powershell() -> str:
+    """Resolve powershell.exe safely even when tests spoof sys.platform=='win32' on POSIX."""
+    if os.name == "nt":
+        return shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    return "powershell.exe"
+
+
 def _schedule_delete_old_backup(old_path: Path) -> None:
     try:
         if sys.platform == "win32":
-            ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+            ps_exe = _find_windows_powershell()
             ps_cmd = (
                 "Start-Sleep -Seconds 2; "
                 f"Remove-Item -LiteralPath {_ps_quote(str(old_path))} -Recurse -Force -ErrorAction SilentlyContinue"
@@ -649,7 +656,7 @@ def _schedule_windows_dir_swap(
     )
     script_path.write_text(script_body, encoding="utf-8", newline="")
 
-    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    ps_exe = _find_windows_powershell()
     subprocess.Popen(
         [
             ps_exe,
